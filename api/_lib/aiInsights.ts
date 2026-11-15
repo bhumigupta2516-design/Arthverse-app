@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
 export const GEMINI_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 
 export interface AiInsightsRequestPayload {
   liquidBalance?: number;
@@ -159,16 +160,45 @@ export function buildAlgorithmicInsightsFallback(
   };
 }
 
-function defaultCreateClient(apiKey: string): GeminiClientLike {
+function defaultCreateClient(apiKey: string, timeoutMs = 30000): GeminiClientLike {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 20000,
+      timeout: timeoutMs,
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+function isModelTimeoutOrTransientError(err: any): boolean {
+  const rawMsg = String(err?.message || err || '');
+  const status = err?.status ?? err?.code;
+  const upper = rawMsg.toUpperCase();
+  return (
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    upper.includes('DEADLINE_EXCEEDED') ||
+    upper.includes('UNAVAILABLE') ||
+    upper.includes('TIMED OUT') ||
+    upper.includes('ABORT') ||
+    upper.includes('RESOURCE_EXHAUSTED')
+  );
+}
+
+function parseGeminiJsonResponse(rawTextInput: string | undefined) {
+  let rawText = (rawTextInput || '').trim();
+  if (rawText.startsWith('```json')) {
+    rawText = rawText.replace(/^```json/, '').replace(/```$/, '').trim();
+  } else if (rawText.startsWith('```')) {
+    rawText = rawText.replace(/^```/, '').replace(/```$/, '').trim();
+  }
+  return JSON.parse(rawText);
 }
 
 export async function generateAiInsights(
@@ -210,13 +240,12 @@ export async function generateAiInsights(
     expectedNextIncomeAmount,
   } = payload;
 
-  const timeoutMs = options.timeoutMs ?? 20000;
-  const createClient = options.createClient ?? defaultCreateClient;
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const createClient = options.createClient ?? ((key: string) => defaultCreateClient(key, Math.max(timeoutMs + 15000, 30000)));
 
-  try {
-    const ai = createClient(apiKey);
+  const ai = createClient(apiKey);
 
-    const prompt = `You are ARTHVERSE AI, an intelligent, empathetic and rigorous financial copilot tailored specifically for students, young adults and irregular income earners.
+  const prompt = `You are ARTHVERSE AI, an intelligent, empathetic and rigorous financial copilot tailored specifically for students, young adults and irregular income earners.
 
 Analyze the user's real financial metrics:
 - Current Liquid Balance: ${currencySymbol}${liquidBalance}
@@ -233,6 +262,48 @@ Instructions:
 1. Ground every statement STRICTLY in these figures. Do NOT hallucinate loans, salaries or figures not provided.
 2. Provide a 2-sentence executive summary of their current financial runway and upcoming hazard point, and 3-4 actionable insights.`;
 
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      summary: {
+        type: Type.STRING,
+        description:
+          'A 2-sentence executive assessment of the current financial runway and upcoming hazard point.',
+      },
+      insights: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            category: {
+              type: Type.STRING,
+              description: 'One of: runway, spending, budget, opportunity',
+            },
+            title: {
+              type: Type.STRING,
+              description: 'Short compelling punchline citing real numbers.',
+            },
+            description: {
+              type: Type.STRING,
+              description: 'Concrete 1-2 sentence breakdown citing real spending or bills.',
+            },
+            urgency: {
+              type: Type.STRING,
+              description: 'One of: low, medium, high',
+            },
+            actionText: {
+              type: Type.STRING,
+              description: 'Immediate practical micro-action the user can execute today.',
+            },
+          },
+          required: ['category', 'title', 'description', 'urgency', 'actionText'],
+        },
+      },
+    },
+    required: ['summary', 'insights'],
+  };
+
+  try {
     const response = await withTimeout(
       ai.models.generateContent({
         model: GEMINI_MODEL,
@@ -240,60 +311,14 @@ Instructions:
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: {
-                type: Type.STRING,
-                description:
-                  'A 2-sentence executive assessment of the current financial runway and upcoming hazard point.',
-              },
-              insights: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    category: {
-                      type: Type.STRING,
-                      description: 'One of: runway, spending, budget, opportunity',
-                    },
-                    title: {
-                      type: Type.STRING,
-                      description: 'Short compelling punchline citing real numbers.',
-                    },
-                    description: {
-                      type: Type.STRING,
-                      description: 'Concrete 1-2 sentence breakdown citing real spending or bills.',
-                    },
-                    urgency: {
-                      type: Type.STRING,
-                      description: 'One of: low, medium, high',
-                    },
-                    actionText: {
-                      type: Type.STRING,
-                      description: 'Immediate practical micro-action the user can execute today.',
-                    },
-                  },
-                  required: ['category', 'title', 'description', 'urgency', 'actionText'],
-                },
-              },
-            },
-            required: ['summary', 'insights'],
-          },
+          responseSchema,
         },
       }),
       timeoutMs,
       `Gemini (${GEMINI_MODEL})`
     );
 
-    let rawText = (response.text || '').trim();
-    if (rawText.startsWith('```json')) {
-      rawText = rawText.replace(/^```json/, '').replace(/```$/, '').trim();
-    } else if (rawText.startsWith('```')) {
-      rawText = rawText.replace(/^```/, '').replace(/```$/, '').trim();
-    }
-
-    const parsed = JSON.parse(rawText);
+    const parsed = parseGeminiJsonResponse(response.text);
     return {
       status: 200,
       body: {
@@ -302,11 +327,53 @@ Instructions:
         model: GEMINI_MODEL,
       },
     };
-  } catch (geminiErr: any) {
-    const warning = classifyGeminiError(geminiErr, GEMINI_MODEL);
+  } catch (primaryErr: any) {
+    if (isModelTimeoutOrTransientError(primaryErr)) {
+      console.warn(
+        `Primary Gemini model (${GEMINI_MODEL}) failed with transient/timeout error, retrying with ${FALLBACK_GEMINI_MODEL}:`,
+        primaryErr?.message || primaryErr
+      );
+      try {
+        const fallbackResponse = await withTimeout(
+          ai.models.generateContent({
+            model: FALLBACK_GEMINI_MODEL,
+            contents: prompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              responseMimeType: 'application/json',
+              responseSchema,
+            },
+          }),
+          Math.max(timeoutMs, 18000),
+          `Gemini (${FALLBACK_GEMINI_MODEL})`
+        );
+
+        const parsedFallback = parseGeminiJsonResponse(fallbackResponse.text);
+        return {
+          status: 200,
+          body: {
+            ...parsedFallback,
+            source: 'gemini',
+            model: FALLBACK_GEMINI_MODEL,
+          },
+        };
+      } catch (secondaryErr: any) {
+        const warning = classifyGeminiError(secondaryErr, FALLBACK_GEMINI_MODEL);
+        console.warn(
+          `Secondary Gemini model (${FALLBACK_GEMINI_MODEL}) failed, generating data-grounded algorithmic financial report:`,
+          secondaryErr?.message || secondaryErr
+        );
+        return {
+          status: 200,
+          body: buildAlgorithmicInsightsFallback(payload, warning),
+        };
+      }
+    }
+
+    const warning = classifyGeminiError(primaryErr, GEMINI_MODEL);
     console.warn(
       `Gemini API call failed (${GEMINI_MODEL}), generating data-grounded algorithmic financial report:`,
-      geminiErr?.message || geminiErr
+      primaryErr?.message || primaryErr
     );
 
     return {
