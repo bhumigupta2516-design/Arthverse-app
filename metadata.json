@@ -1,0 +1,6 @@
+{
+  "name": "ARTHVERSE - Intelligent Personal Finance & Money Runway",
+  "description": "A modern, intelligent personal finance management platform for students and variable income earners, featuring real-time Money Runway forecasting, smart budgeting, and expense intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
