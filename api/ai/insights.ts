@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { generateAiInsights, type GenerateAiInsightsOptions } from '../_lib/aiInsights';
+import { generateAiInsights, type GenerateAiInsightsOptions } from '../_lib/aiInsights.js';
 
 export interface ServerlessRequest extends IncomingMessage {
   method?: string;

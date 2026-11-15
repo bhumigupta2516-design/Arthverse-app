@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { getHealthStatus } from './_lib/aiInsights';
+import { getHealthStatus } from './_lib/aiInsights.js';
 
 export interface HealthRequest extends IncomingMessage {
   method?: string;

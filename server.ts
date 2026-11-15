@@ -2,7 +2,7 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { generateAiInsights, getHealthStatus } from './api/_lib/aiInsights';
+import { generateAiInsights, getHealthStatus } from './api/_lib/aiInsights.js';
 
 dotenv.config();
 
