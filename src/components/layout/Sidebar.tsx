@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { formatPhoneForDisplay } from '../../lib/phone';
 import { LogoutConfirmModal } from '../auth/LogoutConfirmModal';
 import {
   LayoutDashboard,
@@ -191,7 +190,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   'My Profile'}
               </div>
               <div className="text-[10px] text-gray-500 truncate font-mono">
-                {user?.email || (user?.phone ? formatPhoneForDisplay(user.phone) : 'Authenticated')}
+                {user?.email || 'Authenticated'}
               </div>
             </div>
           </div>

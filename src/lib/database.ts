@@ -17,7 +17,6 @@ export interface DbResult<T> {
 
 export interface ProfileSeedMetadata {
   email?: string | null;
-  phone?: string | null;
   fullName?: string | null;
   displayName?: string | null;
 }

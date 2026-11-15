@@ -506,7 +506,7 @@ commit;`;
 --   2. Unique indexes (idx_categories_user_type_lower_name, idx_budgets_user_month_category)
 --   3. Strict Row Level Security (RLS) policies scoped to auth.uid()
 --   4. initialize_user_workspace() & on_auth_user_created (handle_new_user) trigger
---      for Email, Google OAuth, and Phone OTP signups`}
+--      for Email & Password signups`}
                 </pre>
               </div>
             </div>

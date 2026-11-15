@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { formatPhoneForDisplay } from '../../lib/phone';
 import { Profile, CurrencyCode, SUPPORTED_CURRENCIES, IncomePattern } from '../../types/database';
 import { db } from '../../lib/database';
 import {
@@ -322,32 +321,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <p className="text-xs text-gray-600">
             Logged in as:{' '}
             <strong className="font-mono text-gray-900">
-              {user?.email || (user?.phone ? formatPhoneForDisplay(user.phone) : 'Authenticated User')}
+              {user?.email || 'Authenticated User'}
             </strong>
           </p>
           <p className="text-xs text-gray-500">
             Sign-in method:{' '}
-            <span className="font-semibold text-gray-800">
-              {(() => {
-                const providers = Array.isArray(user?.app_metadata?.providers)
-                  ? (user.app_metadata.providers as string[])
-                  : user?.app_metadata?.provider
-                  ? [String(user.app_metadata.provider)]
-                  : [];
-                if (providers.length === 0) {
-                  return user?.phone && !user?.email ? 'Phone (SMS OTP)' : 'Email & Password';
-                }
-                return providers
-                  .map((p) =>
-                    p === 'google'
-                      ? 'Google'
-                      : p === 'phone'
-                      ? 'Phone (SMS OTP)'
-                      : 'Email & Password'
-                  )
-                  .join(' · ');
-              })()}
-            </span>
+            <span className="font-semibold text-gray-800">Email &amp; Password</span>
           </p>
         </div>
 
@@ -357,21 +336,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
-        {user?.email ? (
-          <div className="space-y-3">
-            {(() => {
-              const providers = Array.isArray(user?.app_metadata?.providers)
-                ? (user.app_metadata.providers as string[])
-                : user?.app_metadata?.provider
-                ? [String(user.app_metadata.provider)]
-                : [];
-              const isGoogleOnly = providers.includes('google') && !providers.includes('email');
-              return isGoogleOnly ? (
-                <p className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg p-3 leading-relaxed">
-                  You signed in with <strong>Google OAuth</strong>, so no separate ARTHVERSE password is required. Use the option below only if you want to set an optional backup email password.
-                </p>
-              ) : null;
-            })()}
+        {user?.email && (
+          <div>
             <button
               onClick={handleSendPasswordReset}
               disabled={sendingReset}
@@ -381,10 +347,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Send Password Reset Email</span>
             </button>
           </div>
-        ) : (
-          <p className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg p-3">
-            You are signed in via mobile SMS OTP. Email password reset is not needed for phone-authenticated accounts.
-          </p>
         )}
       </div>
 

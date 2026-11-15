@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { formatPhoneForDisplay } from '../../lib/phone';
 import { LogoutConfirmModal } from '../auth/LogoutConfirmModal';
 import { LogOut, Database, ArrowRight, ShieldCheck } from 'lucide-react';
 
@@ -105,7 +104,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     (user.user_metadata?.full_name as string) ||
                     (user.user_metadata?.name as string) ||
                     user.email?.split('@')[0] ||
-                    (user.phone ? formatPhoneForDisplay(user.phone) : 'Arthverse User')}
+                    'Arthverse User'}
                 </span>
                 <span className="text-[10px] text-gray-500 font-mono">
                   {isSandboxAuth ? 'Sandbox Mode' : 'Cloud Synchronized'}

@@ -2,7 +2,6 @@ import React, { createContext, useContext, useEffect, useState, useMemo } from '
 import { User, Session, EmailOtpType } from '@supabase/supabase-js';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
 import { db, ProfileSeedMetadata } from '../lib/database';
-import { E164_REGEX } from '../lib/phone';
 import { Profile } from '../types/database';
 
 export interface AuthNotification {
@@ -25,9 +24,6 @@ interface AuthContextType {
   recoveryError: string | null;
   signUp: (email: string, password: string, displayName?: string) => Promise<{ success: boolean; error?: string; requiresEmailConfirmation?: boolean }>;
   signIn: (email: string, password: string) => Promise<{ success: boolean; error?: string; emailUnconfirmed?: boolean }>;
-  signInWithGoogle: () => Promise<{ success: boolean; error?: string }>;
-  sendPhoneOtp: (phone: string) => Promise<{ success: boolean; error?: string; cooldownSeconds?: number }>;
-  verifyPhoneOtp: (phone: string, token: string) => Promise<{ success: boolean; error?: string }>;
   resendConfirmationEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
   signInDemo: () => Promise<{ success: boolean; error?: string }>;
   signOut: () => Promise<{ success: boolean; error?: string }>;
@@ -85,7 +81,6 @@ function buildProfileSeedMeta(authUser: User): ProfileSeedMetadata {
     null;
   return {
     email: authUser.email ?? null,
-    phone: authUser.phone ?? null,
     fullName,
     displayName,
   };
@@ -295,7 +290,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 : 'Sign-in link opened in a different browser or expired. Please try signing in again.'
               : isLikelyRecoveryError || urlErrorCode === 'otp_expired'
               ? 'This password reset link is invalid or has expired. Please request a new password reset email.'
-              : /expired|invalid.*code|bad_oauth/i.test(rawError)
+              : /expired|invalid.*code/i.test(rawError)
               ? 'This authentication link has expired or is invalid. Please try signing in again.'
               : rawError;
 
@@ -351,14 +346,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   urlCallbackType === 'signup' ||
                   urlCallbackType === 'email' ||
                   Boolean(urlTokenHash);
-                const provider = resolvedSession.user?.app_metadata?.provider;
 
                 setAuthNotification({
                   type: 'success',
                   message: isEmailVerificationCallback
                     ? 'Email verified successfully! Welcome to ARTHVERSE.'
-                    : provider === 'google'
-                    ? 'Signed in with Google! Welcome to ARTHVERSE.'
                     : 'Signed in successfully! Welcome to ARTHVERSE.',
                 });
                 window.history.replaceState(null, '', window.location.pathname);
@@ -588,153 +580,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const signInWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
-    setError(null);
-    const client = getSupabaseClient();
-
-    if (!client || !configured) {
-      const msg = 'Google sign-in requires a connected Supabase project with Google OAuth enabled.';
-      setError(msg);
-      return { success: false, error: msg };
-    }
-
-    // Clear any stale password-recovery flag before initiating a new Google OAuth flow
-    setRecoveryPendingInStorage(false);
-    setIsPasswordRecovery(false);
-    setRecoveryError(null);
-
-    try {
-      const redirectTo = getAuthRedirectUrl();
-      const { error: oauthErr } = await client.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          ...(redirectTo ? { redirectTo } : {}),
-          queryParams: {
-            prompt: 'select_account',
-          },
-        },
-      });
-
-      if (oauthErr) throw oauthErr;
-      return { success: true };
-    } catch (err: any) {
-      const rawMsg = err?.message || 'Unable to start Google sign-in.';
-      const friendlyMsg = /provider is not enabled|unsupported provider/i.test(rawMsg)
-        ? 'Google OAuth is not enabled in Supabase Auth settings yet.'
-        : rawMsg;
-      setError(friendlyMsg);
-      return { success: false, error: friendlyMsg };
-    }
-  };
-
-  const sendPhoneOtp = async (
-    phone: string
-  ): Promise<{ success: boolean; error?: string; cooldownSeconds?: number }> => {
-    setError(null);
-    const cleanPhone = phone.trim();
-    if (!E164_REGEX.test(cleanPhone)) {
-      return {
-        success: false,
-        error: 'Please provide a valid phone number in international format (e.g. +919876543210).',
-      };
-    }
-
-    const client = getSupabaseClient();
-    if (!client || !configured) {
-      const msg =
-        'Phone OTP sign-in requires a connected Supabase project with an SMS provider enabled.';
-      setError(msg);
-      return { success: false, error: msg };
-    }
-
-    try {
-      const { error: otpErr } = await client.auth.signInWithOtp({
-        phone: cleanPhone,
-        options: {
-          channel: 'sms',
-        },
-      });
-      if (otpErr) throw otpErr;
-      return { success: true };
-    } catch (err: any) {
-      const rawMsg = err?.message || 'Failed to send verification code.';
-      const rateMatch = rawMsg.match(/after\s+(\d+)\s+seconds/i);
-      const cooldownSeconds = rateMatch ? Math.max(1, parseInt(rateMatch[1], 10)) : undefined;
-
-      let friendlyMsg = rawMsg;
-      if (
-        /unsupported phone provider|phone logins are disabled|phone signups are disabled|sms provider is not|provider is not enabled/i.test(
-          rawMsg
-        )
-      ) {
-        friendlyMsg =
-          'SMS OTP sign-in is not enabled in Supabase Authentication yet. Please enable Phone Auth and configure an SMS provider in Supabase.';
-      } else if (/rate limit|too many requests/i.test(rawMsg) && !rateMatch) {
-        friendlyMsg = 'Too many OTP requests. Please wait a moment before requesting another code.';
-      }
-
-      setError(friendlyMsg);
-      return { success: false, error: friendlyMsg, cooldownSeconds };
-    }
-  };
-
-  const verifyPhoneOtp = async (
-    phone: string,
-    token: string
-  ): Promise<{ success: boolean; error?: string }> => {
-    setError(null);
-    const cleanPhone = phone.trim();
-    const cleanToken = token.replace(/\D/g, '');
-
-    if (!E164_REGEX.test(cleanPhone)) {
-      return { success: false, error: 'Invalid phone number.' };
-    }
-    if (!/^\d{6}$/.test(cleanToken)) {
-      return { success: false, error: 'Please enter the 6-digit verification code.' };
-    }
-
-    const client = getSupabaseClient();
-    if (!client || !configured) {
-      const msg = 'Phone OTP verification requires a connected Supabase project.';
-      setError(msg);
-      return { success: false, error: msg };
-    }
-
-    try {
-      const { data, error: verifyErr } = await client.auth.verifyOtp({
-        phone: cleanPhone,
-        token: cleanToken,
-        type: 'sms',
-      });
-      if (verifyErr) throw verifyErr;
-
-      if (data.user && data.session) {
-        localStorage.removeItem(SANDBOX_AUTH_KEY);
-        setRecoveryPendingInStorage(false);
-        setIsPasswordRecovery(false);
-        setRecoveryError(null);
-        setUser(data.user);
-        setSession(data.session);
-        setIsSandboxAuth(false);
-        const prof = await db.getProfile(data.user.id, buildProfileSeedMeta(data.user));
-        setProfile(prof.data);
-        setProfileError(prof.error);
-        return { success: true };
-      }
-
-      return { success: false, error: 'Verification succeeded but no active session was returned.' };
-    } catch (err: any) {
-      const rawMsg = err?.message || 'Verification failed.';
-      const friendlyMsg =
-        /otp_expired|token has expired|invalid.*(otp|verification|token)|expired/i.test(rawMsg) &&
-        !/refresh token/i.test(rawMsg)
-          ? 'That verification code is invalid or has expired. Please check the digits or request a new code.'
-          : rawMsg;
-      setError(friendlyMsg);
-      return { success: false, error: friendlyMsg };
-    }
-  };
-
   const resendConfirmationEmail = async (email: string) => {
     setError(null);
     const cleanEmail = email.trim();
@@ -923,9 +768,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     recoveryError,
     signUp,
     signIn,
-    signInWithGoogle,
-    sendPhoneOtp,
-    verifyPhoneOtp,
     resendConfirmationEmail,
     signInDemo,
     signOut,

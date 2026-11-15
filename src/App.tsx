@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { db } from './lib/database';
-import { formatPhoneForDisplay } from './lib/phone';
 import { calculateRunway } from './lib/runway';
 import {
   Profile,
@@ -92,7 +91,6 @@ function WorkspaceContent() {
           (user?.user_metadata?.full_name as string) ||
           (user?.user_metadata?.name as string) ||
           user?.email?.split('@')[0] ||
-          (user?.phone ? formatPhoneForDisplay(user.phone) : undefined) ||
           'Arthverse User',
         full_name: null,
         currency: 'INR',
@@ -576,7 +574,7 @@ function WorkspaceContent() {
                   (user?.user_metadata?.full_name as string) ||
                   (user?.user_metadata?.name as string) ||
                   user?.email?.split('@')[0] ||
-                  (user?.phone ? formatPhoneForDisplay(user.phone) : 'Arthverse User')}
+                  'Arthverse User'}
               </span>
             </div>
           </div>
