@@ -3,6 +3,9 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 export const GEMINI_MODEL = 'gemini-4-hydrogen';
 export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 
+export const PRIMARY_MODEL_TIMEOUT_MS = 10000;
+export const SECONDARY_MODEL_TIMEOUT_MS = 20000;
+
 export interface AiInsightsRequestPayload {
   liquidBalance?: number;
   averageDailyBurn?: number;
@@ -35,12 +38,79 @@ export interface GeminiClientLike {
 export interface GenerateAiInsightsOptions {
   apiKey?: string;
   timeoutMs?: number;
+  secondaryTimeoutMs?: number;
   createClient?: (apiKey: string) => GeminiClientLike;
 }
 
 export interface AiInsightsHandlerResult {
   status: number;
   body: Record<string, unknown>;
+}
+
+interface GeminiErrorMeta {
+  httpStatus?: number | string;
+  apiStatus: string;
+  safeReason: string;
+}
+
+function sanitizeLogReason(message: string): string {
+  // Never allow accidental API key leakage in error messages
+  return message
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/key=[0-9A-Za-z_-]+/gi, 'key=[REDACTED]')
+    .slice(0, 160);
+}
+
+function extractGeminiErrorMeta(err: any): GeminiErrorMeta {
+  const rawMsg = String(err?.message || err || '');
+  const isAbortError =
+    err?.name === 'AbortError' ||
+    err?.code === 20 ||
+    rawMsg.toLowerCase().includes('operation was aborted');
+
+  let httpStatus: number | string | undefined = isAbortError
+    ? undefined
+    : (err?.status ?? err?.code ?? err?.cause?.code);
+  let apiStatus = isAbortError ? 'TIMEOUT' : '';
+  let apiMessage = isAbortError ? 'Request timed out' : rawMsg;
+
+  if (!isAbortError) {
+    try {
+      const parsed = JSON.parse(rawMsg);
+      if (parsed?.error) {
+        httpStatus = httpStatus ?? parsed.error.code;
+        apiStatus = parsed.error.status || '';
+        apiMessage = parsed.error.message || rawMsg;
+      }
+    } catch {
+      // rawMsg is plain text
+    }
+  }
+
+  return {
+    httpStatus,
+    apiStatus,
+    safeReason: sanitizeLogReason(apiMessage || err?.name || 'Unknown error'),
+  };
+}
+
+function logAiLifecycle(
+  level: 'info' | 'warn',
+  event: string,
+  details: Record<string, string | number | boolean | undefined>
+) {
+  const cleanDetails: Record<string, string | number | boolean> = { event };
+  for (const [k, v] of Object.entries(details)) {
+    if (v !== undefined) {
+      cleanDetails[k] = typeof v === 'string' ? sanitizeLogReason(v) : v;
+    }
+  }
+  const line = `[AI Insights] ${JSON.stringify(cleanDetails)}`;
+  if (level === 'warn') {
+    console.warn(line);
+  } else {
+    console.info(line);
+  }
 }
 
 export function isValidGeminiApiKey(apiKey: string | undefined): apiKey is string {
@@ -52,49 +122,35 @@ export function getHealthStatus(env: NodeJS.ProcessEnv = process.env) {
     status: 'healthy',
     hasGeminiKey: isValidGeminiApiKey(env.GEMINI_API_KEY),
     geminiModel: GEMINI_MODEL,
+    fallbackGeminiModel: FALLBACK_GEMINI_MODEL,
     hasSupabaseEnv: Boolean(env.VITE_SUPABASE_URL && env.VITE_SUPABASE_ANON_KEY),
     timestamp: new Date().toISOString(),
   };
 }
 
 export function classifyGeminiError(err: any, modelUsed: string): string {
-  const rawMsg = String(err?.message || err || '');
-  let status = err?.status ?? err?.code;
-  let apiStatus = '';
-  let apiMessage = rawMsg;
-
-  try {
-    const parsed = JSON.parse(rawMsg);
-    if (parsed?.error) {
-      status = status ?? parsed.error.code;
-      apiStatus = parsed.error.status || '';
-      apiMessage = parsed.error.message || rawMsg;
-    }
-  } catch {
-    // rawMsg is plain text
-  }
-
-  const combined = `${status || ''} ${apiStatus} ${apiMessage}`;
+  const { httpStatus, apiStatus, safeReason } = extractGeminiErrorMeta(err);
+  const combined = `${httpStatus || ''} ${apiStatus} ${safeReason}`;
 
   if (
-    status === 403 ||
-    status === 400 ||
+    httpStatus === 403 ||
+    httpStatus === 400 ||
     combined.includes('PERMISSION_DENIED') ||
     combined.includes('API_KEY_INVALID')
   ) {
-    return `Gemini API authentication or request validation failed (${apiStatus || status}). Please verify GEMINI_API_KEY in server environment variables or Settings > Secrets. Showing data-grounded algorithmic insights instead.`;
+    return `Gemini API authentication or request validation failed (${apiStatus || httpStatus}). Please verify GEMINI_API_KEY in server environment variables or Settings > Secrets. Showing data-grounded algorithmic insights instead.`;
   }
   if (
-    status === 429 ||
+    httpStatus === 429 ||
     combined.includes('RESOURCE_EXHAUSTED') ||
     combined.toLowerCase().includes('quota')
   ) {
     return 'Gemini API rate limit or quota reached. Showing data-grounded algorithmic insights instead.';
   }
-  if (status === 404 || combined.includes('NOT_FOUND')) {
+  if (httpStatus === 404 || combined.includes('NOT_FOUND')) {
     return `Gemini model "${modelUsed}" was unavailable on the API endpoint (${apiStatus || 404}). Showing data-grounded algorithmic insights instead.`;
   }
-  return `Gemini AI service is temporarily unavailable (${apiStatus || status || apiMessage.slice(0, 80)}). Showing data-grounded algorithmic insights instead.`;
+  return `Gemini AI service is temporarily unavailable (${apiStatus || httpStatus || safeReason.slice(0, 80)}). Showing data-grounded algorithmic insights instead.`;
 }
 
 export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -113,9 +169,31 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
   });
 }
 
+async function runWithAbortTimeout<T>(
+  ms: number,
+  label: string,
+  fn: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`${label} timed out after ${ms}ms`));
+  }, ms);
+  try {
+    return await withTimeout(fn(controller.signal), ms + 25, label);
+  } catch (err: any) {
+    if (controller.signal.aborted && (err?.name === 'AbortError' || err?.code === 20)) {
+      throw new Error(`${label} timed out after ${ms}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function buildAlgorithmicInsightsFallback(
   payload: AiInsightsRequestPayload,
-  warning: string
+  warning: string,
+  modelUsed: string = GEMINI_MODEL
 ) {
   const liquidBalance = payload.liquidBalance ?? 0;
   const averageDailyBurn = payload.averageDailyBurn ?? 0;
@@ -131,7 +209,7 @@ export function buildAlgorithmicInsightsFallback(
 
   return {
     source: 'fallback',
-    model: GEMINI_MODEL,
+    model: modelUsed,
     warning,
     summary: `Based on your liquid balance of ${currencySymbol}${liquidBalance} and a daily burn of ${currencySymbol}${averageDailyBurn}/day, your unassisted runway is ${rawRunwayDays !== null ? `${rawRunwayDays} days` : 'indefinite'}. Your current safe spending rate is ${currencySymbol}${safeDailySpend}/day.`,
     insights: [
@@ -160,7 +238,7 @@ export function buildAlgorithmicInsightsFallback(
   };
 }
 
-function defaultCreateClient(apiKey: string, timeoutMs = 30000): GeminiClientLike {
+function defaultCreateClient(apiKey: string, timeoutMs = 25000): GeminiClientLike {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -172,22 +250,31 @@ function defaultCreateClient(apiKey: string, timeoutMs = 30000): GeminiClientLik
   });
 }
 
-function isModelTimeoutOrTransientError(err: any): boolean {
-  const rawMsg = String(err?.message || err || '');
-  const status = err?.status ?? err?.code;
-  const upper = rawMsg.toUpperCase();
+export function isModelTimeoutOrTransientError(err: any): boolean {
+  if (err instanceof SyntaxError) {
+    // Truncated or empty JSON returned by a stalled/interrupted model stream
+    return true;
+  }
+  const { httpStatus, apiStatus, safeReason } = extractGeminiErrorMeta(err);
+  const upper = `${httpStatus || ''} ${apiStatus} ${safeReason}`.toUpperCase();
+
   return (
-    status === 408 ||
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504 ||
+    httpStatus === 408 ||
+    httpStatus === 429 ||
+    httpStatus === 500 ||
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504 ||
     upper.includes('DEADLINE_EXCEEDED') ||
     upper.includes('UNAVAILABLE') ||
     upper.includes('TIMED OUT') ||
+    upper.includes('TIMEOUT') ||
     upper.includes('ABORT') ||
-    upper.includes('RESOURCE_EXHAUSTED')
+    upper.includes('RESOURCE_EXHAUSTED') ||
+    upper.includes('ETIMEDOUT') ||
+    upper.includes('ECONNRESET') ||
+    upper.includes('UND_ERR_') ||
+    upper.includes('FETCH FAILED')
   );
 }
 
@@ -207,6 +294,7 @@ export async function generateAiInsights(
 ): Promise<AiInsightsHandlerResult> {
   const apiKey = options.apiKey !== undefined ? options.apiKey : process.env.GEMINI_API_KEY;
   if (!isValidGeminiApiKey(apiKey)) {
+    logAiLifecycle('warn', 'missing_api_key', { hasGeminiKey: false });
     return {
       status: 503,
       body: {
@@ -240,8 +328,12 @@ export async function generateAiInsights(
     expectedNextIncomeAmount,
   } = payload;
 
-  const timeoutMs = options.timeoutMs ?? 15000;
-  const createClient = options.createClient ?? ((key: string) => defaultCreateClient(key, Math.max(timeoutMs + 15000, 30000)));
+  const primaryTimeoutMs = options.timeoutMs ?? PRIMARY_MODEL_TIMEOUT_MS;
+  const secondaryTimeoutMs =
+    options.secondaryTimeoutMs ?? Math.max(SECONDARY_MODEL_TIMEOUT_MS, primaryTimeoutMs);
+  const clientHttpTimeoutMs = Math.max(secondaryTimeoutMs + 5000, 25000);
+  const createClient =
+    options.createClient ?? ((key: string) => defaultCreateClient(key, clientHttpTimeoutMs));
 
   const ai = createClient(apiKey);
 
@@ -303,22 +395,35 @@ Instructions:
     required: ['summary', 'insights'],
   };
 
+  const primaryStart = Date.now();
+  logAiLifecycle('info', 'primary_attempt', {
+    model: GEMINI_MODEL,
+    timeoutMs: primaryTimeoutMs,
+  });
+
   try {
-    const response = await withTimeout(
-      ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema,
-        },
-      }),
-      timeoutMs,
-      `Gemini (${GEMINI_MODEL})`
+    const response = await runWithAbortTimeout(
+      primaryTimeoutMs,
+      `Gemini (${GEMINI_MODEL})`,
+      (abortSignal) =>
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: prompt,
+          config: {
+            abortSignal,
+            httpOptions: { timeout: primaryTimeoutMs + 2000 },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        })
     );
 
     const parsed = parseGeminiJsonResponse(response.text);
+    logAiLifecycle('info', 'primary_success', {
+      model: GEMINI_MODEL,
+      durationMs: Date.now() - primaryStart,
+    });
     return {
       status: 200,
       body: {
@@ -328,27 +433,49 @@ Instructions:
       },
     };
   } catch (primaryErr: any) {
-    if (isModelTimeoutOrTransientError(primaryErr)) {
-      console.warn(
-        `Primary Gemini model (${GEMINI_MODEL}) failed with transient/timeout error, retrying with ${FALLBACK_GEMINI_MODEL}:`,
-        primaryErr?.message || primaryErr
-      );
+    const primaryMeta = extractGeminiErrorMeta(primaryErr);
+    const primaryDurationMs = Date.now() - primaryStart;
+    const shouldTrySecondary = isModelTimeoutOrTransientError(primaryErr);
+
+    logAiLifecycle('warn', 'primary_failed', {
+      model: GEMINI_MODEL,
+      durationMs: primaryDurationMs,
+      httpStatus: primaryMeta.httpStatus,
+      apiStatus: primaryMeta.apiStatus || undefined,
+      reason: primaryMeta.safeReason,
+      willRetrySecondary: shouldTrySecondary,
+    });
+
+    if (shouldTrySecondary) {
+      const secondaryStart = Date.now();
+      logAiLifecycle('info', 'secondary_attempt', {
+        model: FALLBACK_GEMINI_MODEL,
+        timeoutMs: secondaryTimeoutMs,
+      });
+
       try {
-        const fallbackResponse = await withTimeout(
-          ai.models.generateContent({
-            model: FALLBACK_GEMINI_MODEL,
-            contents: prompt,
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              responseMimeType: 'application/json',
-              responseSchema,
-            },
-          }),
-          Math.max(timeoutMs, 18000),
-          `Gemini (${FALLBACK_GEMINI_MODEL})`
+        const fallbackResponse = await runWithAbortTimeout(
+          secondaryTimeoutMs,
+          `Gemini (${FALLBACK_GEMINI_MODEL})`,
+          (abortSignal) =>
+            ai.models.generateContent({
+              model: FALLBACK_GEMINI_MODEL,
+              contents: prompt,
+              config: {
+                abortSignal,
+                httpOptions: { timeout: secondaryTimeoutMs + 2000 },
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+                responseMimeType: 'application/json',
+                responseSchema,
+              },
+            })
         );
 
         const parsedFallback = parseGeminiJsonResponse(fallbackResponse.text);
+        logAiLifecycle('info', 'secondary_success', {
+          model: FALLBACK_GEMINI_MODEL,
+          durationMs: Date.now() - secondaryStart,
+        });
         return {
           status: 200,
           body: {
@@ -358,27 +485,35 @@ Instructions:
           },
         };
       } catch (secondaryErr: any) {
+        const secondaryMeta = extractGeminiErrorMeta(secondaryErr);
         const warning = classifyGeminiError(secondaryErr, FALLBACK_GEMINI_MODEL);
-        console.warn(
-          `Secondary Gemini model (${FALLBACK_GEMINI_MODEL}) failed, generating data-grounded algorithmic financial report:`,
-          secondaryErr?.message || secondaryErr
-        );
+        logAiLifecycle('warn', 'secondary_failed', {
+          model: FALLBACK_GEMINI_MODEL,
+          durationMs: Date.now() - secondaryStart,
+          httpStatus: secondaryMeta.httpStatus,
+          apiStatus: secondaryMeta.apiStatus || undefined,
+          reason: secondaryMeta.safeReason,
+        });
+        logAiLifecycle('warn', 'algorithmic_fallback', {
+          reason: secondaryMeta.apiStatus || String(secondaryMeta.httpStatus || 'secondary_failed'),
+          attemptedModels: `${GEMINI_MODEL},${FALLBACK_GEMINI_MODEL}`,
+        });
         return {
           status: 200,
-          body: buildAlgorithmicInsightsFallback(payload, warning),
+          body: buildAlgorithmicInsightsFallback(payload, warning, FALLBACK_GEMINI_MODEL),
         };
       }
     }
 
     const warning = classifyGeminiError(primaryErr, GEMINI_MODEL);
-    console.warn(
-      `Gemini API call failed (${GEMINI_MODEL}), generating data-grounded algorithmic financial report:`,
-      primaryErr?.message || primaryErr
-    );
+    logAiLifecycle('warn', 'algorithmic_fallback', {
+      reason: primaryMeta.apiStatus || String(primaryMeta.httpStatus || 'non_transient_error'),
+      attemptedModels: GEMINI_MODEL,
+    });
 
     return {
       status: 200,
-      body: buildAlgorithmicInsightsFallback(payload, warning),
+      body: buildAlgorithmicInsightsFallback(payload, warning, GEMINI_MODEL),
     };
   }
 }

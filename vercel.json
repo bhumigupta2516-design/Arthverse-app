@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/ai/insights.ts": {
+      "maxDuration": 60
+    }
+  }
+}
