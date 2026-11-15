@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { formatPhoneForDisplay } from '../../lib/phone';
 import { Profile, CurrencyCode, SUPPORTED_CURRENCIES, IncomePattern } from '../../types/database';
 import { db } from '../../lib/database';
 import {
@@ -313,13 +314,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Password & Authentication */}
       <div className="p-6 bg-white border border-gray-200/90 rounded-xl shadow-xs space-y-3">
         <div className="pb-3 border-b border-gray-100">
-          <h2 className="text-base font-bold text-gray-900">Security & Credentials</h2>
+          <h2 className="text-base font-bold text-gray-900">Security &amp; Credentials</h2>
           <p className="text-xs text-gray-500">Manage account access credentials</p>
         </div>
 
-        <p className="text-xs text-gray-600">
-          Logged in as: <strong className="font-mono text-gray-900">{user?.email}</strong>
-        </p>
+        <div className="space-y-1.5">
+          <p className="text-xs text-gray-600">
+            Logged in as:{' '}
+            <strong className="font-mono text-gray-900">
+              {user?.email || (user?.phone ? formatPhoneForDisplay(user.phone) : 'Authenticated User')}
+            </strong>
+          </p>
+          <p className="text-xs text-gray-500">
+            Sign-in method:{' '}
+            <span className="font-semibold text-gray-800">
+              {(() => {
+                const providers = Array.isArray(user?.app_metadata?.providers)
+                  ? (user.app_metadata.providers as string[])
+                  : user?.app_metadata?.provider
+                  ? [String(user.app_metadata.provider)]
+                  : [];
+                if (providers.length === 0) {
+                  return user?.phone && !user?.email ? 'Phone (SMS OTP)' : 'Email & Password';
+                }
+                return providers
+                  .map((p) =>
+                    p === 'google'
+                      ? 'Google'
+                      : p === 'phone'
+                      ? 'Phone (SMS OTP)'
+                      : 'Email & Password'
+                  )
+                  .join(' · ');
+              })()}
+            </span>
+          </p>
+        </div>
 
         {passwordStatus && (
           <div className="p-3 bg-gray-50 border border-gray-200 rounded-lg text-xs text-gray-800">
@@ -327,14 +357,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
-        <button
-          onClick={handleSendPasswordReset}
-          disabled={sendingReset}
-          className="px-3.5 py-2 bg-gray-50 hover:bg-gray-100 text-gray-800 border border-gray-200 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 text-gray-500 ${sendingReset ? 'animate-spin' : ''}`} />
-          <span>Send Password Reset Email</span>
-        </button>
+        {user?.email ? (
+          <div className="space-y-3">
+            {(() => {
+              const providers = Array.isArray(user?.app_metadata?.providers)
+                ? (user.app_metadata.providers as string[])
+                : user?.app_metadata?.provider
+                ? [String(user.app_metadata.provider)]
+                : [];
+              const isGoogleOnly = providers.includes('google') && !providers.includes('email');
+              return isGoogleOnly ? (
+                <p className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg p-3 leading-relaxed">
+                  You signed in with <strong>Google OAuth</strong>, so no separate ARTHVERSE password is required. Use the option below only if you want to set an optional backup email password.
+                </p>
+              ) : null;
+            })()}
+            <button
+              onClick={handleSendPasswordReset}
+              disabled={sendingReset}
+              className="px-3.5 py-2 bg-gray-50 hover:bg-gray-100 text-gray-800 border border-gray-200 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-gray-500 ${sendingReset ? 'animate-spin' : ''}`} />
+              <span>Send Password Reset Email</span>
+            </button>
+          </div>
+        ) : (
+          <p className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg p-3">
+            You are signed in via mobile SMS OTP. Email password reset is not needed for phone-authenticated accounts.
+          </p>
+        )}
       </div>
 
       {/* Data Export & Account Deletion */}

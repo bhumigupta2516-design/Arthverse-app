@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { db } from './lib/database';
+import { formatPhoneForDisplay } from './lib/phone';
 import { calculateRunway } from './lib/runway';
 import {
   Profile,
@@ -40,6 +41,7 @@ function WorkspaceContent() {
   const {
     user,
     profile,
+    profileError,
     loading: authLoading,
     authNotification,
     clearAuthNotification,
@@ -47,6 +49,7 @@ function WorkspaceContent() {
     signOut,
     refreshProfile,
     updateProfile,
+    isSandboxAuth,
   } = useAuth();
 
   // Navigation State
@@ -86,18 +89,23 @@ function WorkspaceContent() {
         id: user?.id || 'guest',
         display_name:
           (user?.user_metadata?.display_name as string) ||
+          (user?.user_metadata?.full_name as string) ||
+          (user?.user_metadata?.name as string) ||
           user?.email?.split('@')[0] ||
+          (user?.phone ? formatPhoneForDisplay(user.phone) : undefined) ||
           'Arthverse User',
         full_name: null,
         currency: 'INR',
         income_pattern: 'irregular',
-        starting_balance: 15000,
-        expected_next_income_date: new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0],
-        expected_next_income_amount: 10000,
-        preferred_monthly_budget: 12000,
+        starting_balance: isSandboxAuth ? 15000 : 0,
+        expected_next_income_date: isSandboxAuth
+          ? new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0]
+          : null,
+        expected_next_income_amount: isSandboxAuth ? 10000 : 0,
+        preferred_monthly_budget: isSandboxAuth ? 12000 : 0,
         onboarding_completed: true,
       },
-    [profile, user]
+    [profile, user, isSandboxAuth]
   );
 
   // Load all user records from database
@@ -555,10 +563,20 @@ function WorkspaceContent() {
             {/* Profile Avatar / Quick Link */}
             <div className="flex items-center gap-2.5 pl-3 border-l border-gray-200">
               <div className="w-8 h-8 rounded-full bg-[#EBF4EE] text-[#164E37] border border-[#C8E1D3] flex items-center justify-center text-xs font-bold">
-                {(profile?.display_name || user?.email || 'A')[0].toUpperCase()}
+                {(
+                  profile?.display_name ||
+                  (user?.user_metadata?.full_name as string) ||
+                  (user?.user_metadata?.name as string) ||
+                  user?.email ||
+                  'A'
+                )[0].toUpperCase()}
               </div>
               <span className="text-xs font-semibold text-gray-800">
-                {profile?.display_name || user?.email?.split('@')[0]}
+                {profile?.display_name ||
+                  (user?.user_metadata?.full_name as string) ||
+                  (user?.user_metadata?.name as string) ||
+                  user?.email?.split('@')[0] ||
+                  (user?.phone ? formatPhoneForDisplay(user.phone) : 'Arthverse User')}
               </span>
             </div>
           </div>
@@ -591,15 +609,15 @@ function WorkspaceContent() {
           </div>
         )}
 
-        {/* Global DB Error Alert if present */}
-        {dbError && (
+        {/* Global DB / Profile Error Alert if present */}
+        {(dbError || profileError) && (
           <div className="mx-4 sm:mx-8 mt-4 p-3 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-xl flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-              <span>{dbError}</span>
+              <span>{profileError || dbError}</span>
             </div>
             <div className="flex items-center gap-3 shrink-0">
-              {dbError.toLowerCase().includes('sql schema') && (
+              {(profileError || dbError || '').toLowerCase().includes('sql schema') && (
                 <button
                   onClick={() => {
                     setSupabaseModalTab('sql');
@@ -611,7 +629,10 @@ function WorkspaceContent() {
                 </button>
               )}
               <button
-                onClick={loadUserData}
+                onClick={() => {
+                  refreshProfile();
+                  loadUserData();
+                }}
                 className="text-xs font-semibold text-[#164E37] hover:underline cursor-pointer"
               >
                 Retry Sync

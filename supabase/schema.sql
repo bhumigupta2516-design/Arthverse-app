@@ -1,6 +1,8 @@
 -- ====================================================================
--- ARTHVERSE PostgreSQL Database Schema & Row Level Security (RLS)
--- Complete Schema Migration for Supabase
+-- [LEGACY REFERENCE ONLY — OUTDATED]
+-- Authoritative schema: supabase/migrations/20261113000000_init_arthverse_schema.sql
+-- Do NOT use this file for new setups. Use the migration file above, which
+-- includes updated indexes, idempotent triggers, and Google/Phone auth support.
 -- ====================================================================
 
 -- 1. PROFILES TABLE
@@ -254,42 +256,59 @@ create policy "Users can delete own bills"
 -- 8. AUTOMATIC PROFILE AND DEFAULT CATEGORIES TRIGGER
 -- Automatically creates a user profile and seeds default categories upon user registration
 create or replace function public.handle_new_user()
-returns trigger as $$
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
 begin
-  -- 1. Create Profile
-  insert into public.profiles (id, full_name, display_name, currency, income_pattern)
+  -- 1. Create Profile (idempotent, supports email, Google OAuth, and phone-only users)
+  insert into public.profiles (id, full_name, display_name, currency, income_pattern, onboarding_completed)
   values (
     new.id,
-    coalesce(new.raw_user_meta_data->>'full_name', ''),
-    coalesce(new.raw_user_meta_data->>'display_name', split_part(new.email, '@', 1)),
+    coalesce(
+      nullif(trim(coalesce(new.raw_user_meta_data->>'full_name', '')), ''),
+      nullif(trim(coalesce(new.raw_user_meta_data->>'name', '')), '')
+    ),
+    coalesce(
+      nullif(trim(coalesce(new.raw_user_meta_data->>'display_name', '')), ''),
+      nullif(trim(coalesce(new.raw_user_meta_data->>'full_name', '')), ''),
+      nullif(trim(coalesce(new.raw_user_meta_data->>'name', '')), ''),
+      nullif(split_part(coalesce(new.email, ''), '@', 1), ''),
+      'Arthverse User'
+    ),
     'INR',
-    'irregular'
-  );
+    'irregular',
+    false
+  )
+  on conflict (id) do nothing;
 
   -- 2. Create Default Categories
   insert into public.categories (user_id, name, type, icon, color, is_default) values
-    (new.id, 'Food & Dining', 'expense', 'utensils', '#f97316', true),
-    (new.id, 'Travel & Transit', 'expense', 'bus', '#3b82f6', true),
+    (new.id, 'Food & Dining', 'expense', 'Utensils', '#f97316', true),
+    (new.id, 'Travel & Transit', 'expense', 'Bus', '#3b82f6', true),
     (new.id, 'Education & Books', 'expense', 'graduation-cap', '#8b5cf6', true),
-    (new.id, 'Hostel & Rent', 'expense', 'home', '#ef4444', true),
-    (new.id, 'Shopping', 'expense', 'shopping-bag', '#ec4899', true),
-    (new.id, 'Entertainment', 'expense', 'film', '#eab308', true),
-    (new.id, 'Health & Fitness', 'expense', 'heart-pulse', '#06b6d4', true),
-    (new.id, 'Subscriptions', 'expense', 'smartphone', '#6366f1', true),
-    (new.id, 'Personal Care', 'expense', 'sparkles', '#14b8a6', true),
-    (new.id, 'Miscellaneous', 'expense', 'circle-ellipsis', '#64748b', true),
-    (new.id, 'Pocket Money', 'income', 'wallet', '#10b981', true),
-    (new.id, 'Freelance & Gigs', 'income', 'briefcase', '#059669', true),
-    (new.id, 'Scholarship & Stipend', 'income', 'award', '#047857', true),
-    (new.id, 'Salary', 'income', 'credit-card', '#065f46', true);
+    (new.id, 'Hostel & Rent', 'expense', 'Home', '#ef4444', true),
+    (new.id, 'Shopping', 'expense', 'ShoppingBag', '#ec4899', true),
+    (new.id, 'Entertainment', 'expense', 'Film', '#eab308', true),
+    (new.id, 'Health & Fitness', 'expense', 'HeartPulse', '#06b6d4', true),
+    (new.id, 'Subscriptions', 'expense', 'Smartphone', '#6366f1', true),
+    (new.id, 'Personal Care', 'expense', 'Sparkles', '#14b8a6', true),
+    (new.id, 'Miscellaneous', 'expense', 'MoreHorizontal', '#64748b', true),
+    (new.id, 'Pocket Money', 'income', 'Wallet', '#10b981', true),
+    (new.id, 'Freelance & Gigs', 'income', 'Briefcase', '#059669', true),
+    (new.id, 'Scholarship & Stipend', 'income', 'Award', '#047857', true),
+    (new.id, 'Salary', 'income', 'CreditCard', '#065f46', true)
+  on conflict do nothing;
 
   -- 3. Create Default Emergency Fund record
   insert into public.emergency_fund (user_id, target_amount, current_amount, months_coverage)
-  values (new.id, 10000.00, 0.00, 3.0);
+  values (new.id, 10000.00, 0.00, 3.0)
+  on conflict (user_id) do nothing;
 
   return new;
 end;
-$$ language plpgsql security definer;
+$$;
 
 -- Trigger execution on auth.users insert
 drop trigger if exists on_auth_user_created on auth.users;

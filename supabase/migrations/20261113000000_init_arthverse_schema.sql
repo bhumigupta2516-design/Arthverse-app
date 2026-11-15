@@ -397,9 +397,14 @@ begin
   )
   values (
     p_user_id,
-    nullif(trim(coalesce(p_raw_user_meta_data->>'full_name', '')), ''),
+    coalesce(
+      nullif(trim(coalesce(p_raw_user_meta_data->>'full_name', '')), ''),
+      nullif(trim(coalesce(p_raw_user_meta_data->>'name', '')), '')
+    ),
     coalesce(
       nullif(trim(coalesce(p_raw_user_meta_data->>'display_name', '')), ''),
+      nullif(trim(coalesce(p_raw_user_meta_data->>'full_name', '')), ''),
+      nullif(trim(coalesce(p_raw_user_meta_data->>'name', '')), ''),
       nullif(split_part(coalesce(p_email, ''), '@', 1), ''),
       'Arthverse User'
     ),

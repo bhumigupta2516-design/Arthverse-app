@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { formatPhoneForDisplay } from '../../lib/phone';
 import { LogoutConfirmModal } from '../auth/LogoutConfirmModal';
 import {
   LayoutDashboard,
@@ -174,13 +175,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="p-3 border-t border-gray-200/80 shrink-0 flex items-center justify-between bg-white">
           <div className="flex items-center gap-2.5 overflow-hidden">
             <div className="w-8 h-8 rounded-full bg-[#EBF4EE] text-[#164E37] border border-[#C8E1D3] flex items-center justify-center text-xs font-bold shrink-0">
-              {(profile?.display_name || user?.email || 'A')[0].toUpperCase()}
+              {(
+                profile?.display_name ||
+                (user?.user_metadata?.full_name as string) ||
+                (user?.user_metadata?.name as string) ||
+                user?.email ||
+                'A'
+              )[0].toUpperCase()}
             </div>
             <div className="overflow-hidden">
               <div className="text-xs font-semibold text-gray-900 truncate">
-                {profile?.display_name || 'My Profile'}
+                {profile?.display_name ||
+                  (user?.user_metadata?.full_name as string) ||
+                  (user?.user_metadata?.name as string) ||
+                  'My Profile'}
               </div>
-              <div className="text-[10px] text-gray-500 truncate font-mono">{user?.email}</div>
+              <div className="text-[10px] text-gray-500 truncate font-mono">
+                {user?.email || (user?.phone ? formatPhoneForDisplay(user.phone) : 'Authenticated')}
+              </div>
             </div>
           </div>
           <button

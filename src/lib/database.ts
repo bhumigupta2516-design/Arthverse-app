@@ -15,12 +15,23 @@ export interface DbResult<T> {
   source: 'supabase' | 'sandbox';
 }
 
+export interface ProfileSeedMetadata {
+  email?: string | null;
+  phone?: string | null;
+  fullName?: string | null;
+  displayName?: string | null;
+}
+
 const SANDBOX_KEY_PREFIX = 'arthverse_sandbox_';
 const SCHEMA_MISSING_MSG =
-  'Supabase database tables are not created yet. Showing local browser storage — click "Setup SQL Schema" to initialize Supabase.';
+  'Supabase database tables are not created yet. Run the migration in supabase/migrations/20261113000000_init_arthverse_schema.sql or click "Setup SQL Schema".';
+
+export function isSandboxUserId(userId?: string | null): boolean {
+  return Boolean(userId && userId.startsWith('sandbox_usr_'));
+}
 
 function shouldUseSupabase(userId?: string): boolean {
-  if (userId && userId.startsWith('sandbox_usr_')) return false;
+  if (isSandboxUserId(userId)) return false;
   return Boolean(getSupabaseClient() && isSupabaseConfigured());
 }
 
@@ -65,29 +76,86 @@ export const db = {
   // -------------------------------------------------------------
   // PROFILES
   // -------------------------------------------------------------
-  async getProfile(userId: string): Promise<DbResult<Profile>> {
+  async getProfile(userId: string, seedMeta?: ProfileSeedMetadata): Promise<DbResult<Profile>> {
     const client = getSupabaseClient();
-    let schemaWarning: string | null = null;
     if (client && shouldUseSupabase(userId)) {
       const { data, error } = await client
         .from('profiles')
         .select('*')
         .eq('id', userId)
-        .single();
+        .maybeSingle();
 
       if (error && error.code !== 'PGRST116') {
-        if (isMissingTableError(error)) {
-          schemaWarning = SCHEMA_MISSING_MSG;
-        } else {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
       if (data) {
         return { data, error: null, source: 'supabase' };
       }
+
+      // Profile row is missing for a real authenticated Supabase user.
+      // Provision safely & idempotently (ignoreDuplicates prevents overwriting an existing row).
+      const derivedFullName = seedMeta?.fullName?.trim() || null;
+      const derivedDisplayName =
+        seedMeta?.displayName?.trim() ||
+        derivedFullName ||
+        (seedMeta?.email ? seedMeta.email.split('@')[0] : '') ||
+        'Arthverse User';
+
+      const initialProfilePayload = {
+        id: userId,
+        display_name: derivedDisplayName,
+        full_name: derivedFullName,
+        currency: 'INR',
+        income_pattern: 'irregular',
+        starting_balance: 0,
+        expected_next_income_date: null,
+        expected_next_income_amount: 0,
+        preferred_monthly_budget: 0,
+        onboarding_completed: false,
+      };
+
+      const { error: provisionErr } = await client
+        .from('profiles')
+        .upsert(initialProfilePayload, { onConflict: 'id', ignoreDuplicates: true });
+
+      if (provisionErr && provisionErr.code !== '23505') {
+        return {
+          data: null,
+          error: isMissingTableError(provisionErr) ? SCHEMA_MISSING_MSG : provisionErr.message,
+          source: 'supabase',
+        };
+      }
+
+      const { data: provisioned, error: refetchErr } = await client
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (refetchErr) {
+        return {
+          data: null,
+          error: isMissingTableError(refetchErr) ? SCHEMA_MISSING_MSG : refetchErr.message,
+          source: 'supabase',
+        };
+      }
+
+      if (provisioned) {
+        return { data: provisioned, error: null, source: 'supabase' };
+      }
+
+      return {
+        data: null,
+        error: 'Unable to load or initialize your user profile in Supabase.',
+        source: 'supabase',
+      };
     }
 
-    // Sandbox Fallback
+    // Genuine Sandbox / Demo Fallback
     const profile = getSandboxItem<Profile>(`profile_${userId}`, {
       id: userId,
       display_name: 'Student User',
@@ -100,7 +168,7 @@ export const db = {
       preferred_monthly_budget: 12000,
       onboarding_completed: true,
     });
-    return { data: profile, error: schemaWarning, source: 'sandbox' };
+    return { data: profile, error: null, source: 'sandbox' };
   },
 
   async updateProfile(userId: string, updates: Partial<Profile>): Promise<DbResult<Profile>> {
@@ -118,12 +186,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     // Sandbox
@@ -157,12 +226,46 @@ export const db = {
         .order('name');
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else if (data && data.length > 0) {
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
+      }
+
+      if (data && data.length > 0) {
         return { data, error: null, source: 'supabase' };
       }
+
+      // Categories are empty for an authenticated Supabase user: idempotently seed real Supabase rows.
+      const seedRows = DEFAULT_CATEGORIES.map((c) => ({
+        ...c,
+        user_id: userId,
+      }));
+      const { error: seedErr } = await client.from('categories').insert(seedRows);
+      if (seedErr && seedErr.code !== '23505') {
+        return {
+          data: [],
+          error: isMissingTableError(seedErr) ? SCHEMA_MISSING_MSG : seedErr.message,
+          source: 'supabase',
+        };
+      }
+
+      const { data: seededCats, error: refetchErr } = await client
+        .from('categories')
+        .select('*')
+        .eq('user_id', userId)
+        .order('name');
+
+      if (refetchErr) {
+        return {
+          data: [],
+          error: isMissingTableError(refetchErr) ? SCHEMA_MISSING_MSG : refetchErr.message,
+          source: 'supabase',
+        };
+      }
+
+      return { data: seededCats || [], error: null, source: 'supabase' };
     }
 
     // Sandbox
@@ -219,12 +322,13 @@ export const db = {
         .eq('user_id', userId);
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: false, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: true, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: true, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Category[]>(`categories_${userId}`, []);
@@ -238,7 +342,6 @@ export const db = {
   // -------------------------------------------------------------
   async getTransactions(userId: string): Promise<DbResult<Transaction[]>> {
     const client = getSupabaseClient();
-    let schemaWarning: string | null = null;
     if (client && shouldUseSupabase(userId)) {
       const { data, error } = await client
         .from('transactions')
@@ -247,14 +350,13 @@ export const db = {
         .order('date', { ascending: false });
 
       if (error) {
-        if (isMissingTableError(error)) {
-          schemaWarning = SCHEMA_MISSING_MSG;
-        } else {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: data || [], error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: data || [], error: null, source: 'supabase' };
     }
 
     // Initial Sandbox Transactions
@@ -343,7 +445,7 @@ export const db = {
       ];
       setSandboxItem(`transactions_${userId}`, transactions);
     }
-    return { data: transactions, error: schemaWarning, source: 'sandbox' };
+    return { data: transactions, error: null, source: 'sandbox' };
   },
 
   async createTransaction(userId: string, tx: Omit<Transaction, 'id' | 'user_id' | 'created_at'>): Promise<DbResult<Transaction>> {
@@ -403,12 +505,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const sandboxCats = getSandboxItem<Category[]>(`categories_${userId}`, []);
@@ -516,12 +619,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Transaction[]>(`transactions_${userId}`, []);
@@ -561,12 +665,13 @@ export const db = {
         .eq('user_id', userId);
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: false, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: true, error: null, source: 'supabase' };
+        return {
+          data: false,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: true, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Transaction[]>(`transactions_${userId}`, []);
@@ -588,12 +693,13 @@ export const db = {
         .eq('month', month);
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: data || [], error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: data || [], error: null, source: 'supabase' };
     }
 
     let budgets = getSandboxItem<Budget[]>(`budgets_${userId}_${month}`, []);
@@ -652,12 +758,13 @@ export const db = {
         .in('month', uniqueMonths);
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: data || [], error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: data || [], error: null, source: 'supabase' };
     }
 
     // In sandbox mode, only return actually stored budgets (never fabricate defaults for unconfigured months)
@@ -679,12 +786,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Budget[]>(`budgets_${userId}_${budget.month}`, []);
@@ -711,12 +819,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     // In sandbox, find in current month
@@ -741,12 +850,13 @@ export const db = {
         .eq('user_id', userId);
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: false, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: true, error: null, source: 'supabase' };
+        return {
+          data: false,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: true, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Budget[]>(`budgets_${userId}_${month}`, []);
@@ -768,12 +878,13 @@ export const db = {
         .order('created_at', { ascending: false });
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: data || [], error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: data || [], error: null, source: 'supabase' };
     }
 
     let goals = getSandboxItem<SavingsGoal[]>(`savings_${userId}`, []);
@@ -815,12 +926,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<SavingsGoal[]>(`savings_${userId}`, []);
@@ -847,12 +959,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<SavingsGoal[]>(`savings_${userId}`, []);
@@ -875,12 +988,13 @@ export const db = {
         .eq('user_id', userId);
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: false, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: true, error: null, source: 'supabase' };
+        return {
+          data: false,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: true, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<SavingsGoal[]>(`savings_${userId}`, []);
@@ -899,15 +1013,16 @@ export const db = {
         .from('emergency_fund')
         .select('*')
         .eq('user_id', userId)
-        .single();
+        .maybeSingle();
 
       if (error && error.code !== 'PGRST116') {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else if (data) {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: data || null, error: null, source: 'supabase' };
     }
 
     const fund = getSandboxItem<EmergencyFund>(`emergency_${userId}`, {
@@ -936,12 +1051,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<EmergencyFund>(`emergency_${userId}`, {
@@ -970,12 +1086,13 @@ export const db = {
         .order('due_date', { ascending: true });
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: data || [], error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: data || [], error: null, source: 'supabase' };
     }
 
     let bills = getSandboxItem<Bill[]>(`bills_${userId}`, []);
@@ -1039,12 +1156,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Bill[]>(`bills_${userId}`, []);
@@ -1071,12 +1189,13 @@ export const db = {
         .single();
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: null, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data, error: null, source: 'supabase' };
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Bill[]>(`bills_${userId}`, []);
@@ -1099,12 +1218,13 @@ export const db = {
         .eq('user_id', userId);
 
       if (error) {
-        if (!isMissingTableError(error)) {
-          return { data: false, error: error.message, source: 'supabase' };
-        }
-      } else {
-        return { data: true, error: null, source: 'supabase' };
+        return {
+          data: false,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
       }
+      return { data: true, error: null, source: 'supabase' };
     }
 
     const current = getSandboxItem<Bill[]>(`bills_${userId}`, []);
