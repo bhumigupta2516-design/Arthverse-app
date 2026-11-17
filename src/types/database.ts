@@ -154,3 +154,68 @@ export interface AiInsightResponse {
   model?: string;
   warning?: string;
 }
+
+export type AlertCategory =
+  | 'low_balance'
+  | 'runway_warning'
+  | 'unusual_spending'
+  | 'budget_alert'
+  | 'upcoming_payment'
+  | 'negative_cash_flow';
+
+export type AlertSeverity = 'info' | 'warning' | 'critical';
+
+export type NotificationFrequency = 'realtime' | 'daily_digest' | 'weekly_summary';
+
+export interface AlertState {
+  active_episodes?: Record<string, string>;
+  acknowledged_keys?: Record<string, string>;
+  last_sent_by_category?: Record<string, string>;
+}
+
+export interface NotificationItem {
+  id: string;
+  user_id: string;
+  alert_key: string;
+  category: AlertCategory;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  action_view?: string | null;
+  metadata?: Record<string, any>;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface NotificationPreferences {
+  user_id: string;
+  low_balance_enabled: boolean;
+  runway_warning_enabled: boolean;
+  unusual_spending_enabled: boolean;
+  budget_alert_enabled: boolean;
+  upcoming_payment_enabled: boolean;
+  negative_cash_flow_enabled: boolean;
+  min_balance_threshold: number;
+  runway_warning_days: number;
+  budget_alert_thresholds: number[];
+  upcoming_payment_days: number;
+  browser_push_enabled: boolean;
+  frequency: NotificationFrequency;
+  alert_state: AlertState;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PushSubscriptionRecord {
+  id?: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+

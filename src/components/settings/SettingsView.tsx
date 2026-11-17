@@ -1,7 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { Profile, CurrencyCode, SUPPORTED_CURRENCIES, IncomePattern } from '../../types/database';
+import {
+  Profile,
+  CurrencyCode,
+  SUPPORTED_CURRENCIES,
+  IncomePattern,
+  NotificationPreferences,
+} from '../../types/database';
 import { db } from '../../lib/database';
+import { getDefaultNotificationPreferences } from '../../lib/alerts';
+import { NotificationPreferencesCard } from './NotificationPreferencesCard';
 import {
   User,
   Lock,
@@ -16,14 +24,18 @@ import {
 
 interface SettingsViewProps {
   currencySymbol: string;
+  notificationPreferences?: NotificationPreferences;
+  onSaveNotificationPreferences?: (updates: Partial<NotificationPreferences>) => Promise<boolean>;
   onOpenLegal: (type: 'privacy' | 'terms') => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currencySymbol,
+  notificationPreferences,
+  onSaveNotificationPreferences,
   onOpenLegal,
 }) => {
-  const { user, profile, updateProfile, resetPassword, signOut, isConfigured } = useAuth();
+  const { user, session, profile, updateProfile, resetPassword, signOut, isConfigured } = useAuth();
 
   // Profile Form state
   const [displayName, setDisplayName] = useState(profile?.display_name || '');
@@ -273,6 +285,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </form>
       </div>
+
+      {/* Smart Alerts & Notification Preferences */}
+      {user && onSaveNotificationPreferences && (
+        <NotificationPreferencesCard
+          userId={user.id}
+          accessToken={session?.access_token}
+          currencySymbol={currencySymbol}
+          preferences={notificationPreferences || getDefaultNotificationPreferences(user.id)}
+          onSavePreferences={onSaveNotificationPreferences}
+        />
+      )}
 
       {/* Database Connection Panel */}
       <div className="p-6 bg-white border border-gray-200/90 rounded-xl shadow-xs space-y-3">

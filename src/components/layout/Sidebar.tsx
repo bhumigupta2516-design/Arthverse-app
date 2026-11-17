@@ -10,6 +10,7 @@ import {
   CalendarDays,
   BarChart3,
   Sparkles,
+  Bell,
   Settings,
   Plus,
   Database,
@@ -26,6 +27,7 @@ export type WorkspaceView =
   | 'bills'
   | 'analytics'
   | 'ai'
+  | 'notifications'
   | 'settings';
 
 interface SidebarProps {
@@ -33,6 +35,7 @@ interface SidebarProps {
   onSelectView: (view: WorkspaceView) => void;
   onQuickAddTransaction: () => void;
   onRequestSignOut?: () => void;
+  unreadNotificationCount?: number;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
 }
@@ -42,6 +45,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectView,
   onQuickAddTransaction,
   onRequestSignOut,
+  unreadNotificationCount = 0,
   isOpenMobile,
   onCloseMobile,
 }) => {
@@ -57,6 +61,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'bills', label: 'Bills & Obligations', icon: CalendarDays },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'ai', label: 'AI Insights', icon: Sparkles },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: Bell,
+      badge: unreadNotificationCount > 0 ? (unreadNotificationCount > 99 ? '99+' : String(unreadNotificationCount)) : undefined,
+    },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -136,7 +146,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span>{item.label}</span>
                 </div>
                 {item.badge && (
-                  <span className="text-[10px] font-medium text-[#164E37] bg-white border border-[#C8E1D3] px-1.5 py-0.5 rounded">
+                  <span className="text-[10px] font-mono tabular-nums font-semibold text-[#164E37] bg-white border border-[#C8E1D3] px-1.5 py-0.5 rounded">
                     {item.badge}
                   </span>
                 )}

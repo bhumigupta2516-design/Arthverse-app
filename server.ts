@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { generateAiInsights, getHealthStatus } from './api/_lib/aiInsights.js';
+import { dispatchPushNotification, getPushConfigStatus } from './api/_lib/pushNotifications.js';
 
 dotenv.config();
 
@@ -18,6 +19,23 @@ async function startServer() {
   // Health and environment status
   app.get('/api/health', (_req, res) => {
     res.json(getHealthStatus());
+  });
+
+  // Web Push capabilities (public VAPID status only — never exposes private keys)
+  app.get('/api/notifications/config', (_req, res) => {
+    res.json(getPushConfigStatus());
+  });
+
+  // Authenticated Web Push dispatch endpoint
+  app.post('/api/notifications/dispatch', async (req, res) => {
+    try {
+      const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+      const result = await dispatchPushNotification(authHeader, req.body);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      console.error('Server push dispatch error:', err?.message || err);
+      return res.status(500).json({ error: 'Failed to dispatch push notification.' });
+    }
   });
 
   // Server-side secure AI Insights endpoint

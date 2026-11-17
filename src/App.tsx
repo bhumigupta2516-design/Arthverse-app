@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { db } from './lib/database';
 import { calculateRunway } from './lib/runway';
+import { evaluateFinancialAlerts, getDefaultNotificationPreferences } from './lib/alerts';
+import { dispatchServerWebPush } from './lib/pushClient';
 import {
   Profile,
   Transaction,
@@ -10,6 +12,8 @@ import {
   SavingsGoal,
   EmergencyFund,
   Bill,
+  NotificationItem,
+  NotificationPreferences,
   SUPPORTED_CURRENCIES,
 } from './types/database';
 
@@ -32,12 +36,15 @@ import { BillsView } from './components/bills/BillsView';
 import { AnalyticsView } from './components/analytics/AnalyticsView';
 import { AiInsightsView } from './components/ai/AiInsightsView';
 import { SettingsView } from './components/settings/SettingsView';
+import { NotificationBell } from './components/notifications/NotificationBell';
+import { NotificationsView } from './components/notifications/NotificationsView';
 
 import { Menu, AlertCircle, RefreshCw, CheckCircle2, X } from 'lucide-react';
 
 function WorkspaceContent() {
   const {
     user,
+    session,
     profile,
     profileError,
     loading: authLoading,
@@ -51,7 +58,13 @@ function WorkspaceContent() {
   } = useAuth();
 
   // Navigation State
-  const [currentView, setCurrentView] = useState<WorkspaceView>('overview');
+  const [currentView, setCurrentView] = useState<WorkspaceView>(() => {
+    if (typeof window !== 'undefined') {
+      const viewParam = new URLSearchParams(window.location.search).get('view');
+      if (viewParam === 'notifications') return 'notifications';
+    }
+    return 'overview';
+  });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Modals
@@ -69,8 +82,12 @@ function WorkspaceContent() {
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [emergencyFund, setEmergencyFund] = useState<EmergencyFund | null>(null);
   const [bills, setBills] = useState<Bill[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences | null>(null);
+  const [dataInitialized, setDataInitialized] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
+  const isEvaluatingAlertsRef = useRef(false);
 
   // Currency
   const currencySymbol = useMemo(() => {
@@ -112,14 +129,17 @@ function WorkspaceContent() {
     const currentMonth = new Date().toISOString().substring(0, 7);
 
     try {
-      const [txRes, catRes, bgRes, sgRes, efRes, billRes] = await Promise.all([
-        db.getTransactions(user.id),
-        db.getCategories(user.id),
-        db.getBudgets(user.id, currentMonth),
-        db.getSavingsGoals(user.id),
-        db.getEmergencyFund(user.id),
-        db.getBills(user.id),
-      ]);
+      const [txRes, catRes, bgRes, sgRes, efRes, billRes, notifRes, notifPrefRes] =
+        await Promise.all([
+          db.getTransactions(user.id),
+          db.getCategories(user.id),
+          db.getBudgets(user.id, currentMonth),
+          db.getSavingsGoals(user.id),
+          db.getEmergencyFund(user.id),
+          db.getBills(user.id),
+          db.getNotifications(user.id),
+          db.getNotificationPreferences(user.id),
+        ]);
 
       const firstError =
         txRes.error ||
@@ -137,6 +157,9 @@ function WorkspaceContent() {
       setSavingsGoals(sgRes.data || []);
       setEmergencyFund(efRes.data);
       setBills(billRes.data || []);
+      setNotifications(notifRes.data || []);
+      setNotificationPrefs(notifPrefRes.data || getDefaultNotificationPreferences(user.id));
+      setDataInitialized(true);
     } catch (err: any) {
       console.error('Error loading database records:', err);
       setDbError(err.message || 'Failed to sync with database');
@@ -156,8 +179,23 @@ function WorkspaceContent() {
       setSavingsGoals([]);
       setEmergencyFund(null);
       setBills([]);
+      setNotifications([]);
+      setNotificationPrefs(null);
+      setDataInitialized(false);
     }
   }, [user, loadUserData]);
+
+  // Listen for Service Worker notification click navigation events
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'ARTHVERSE_NAVIGATE' && event.data?.view === 'notifications') {
+        setCurrentView('notifications');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+  }, []);
 
   useEffect(() => {
     if (!user && authNotification?.openMode) {
@@ -170,6 +208,197 @@ function WorkspaceContent() {
   const runway = useMemo(() => {
     return calculateRunway(activeProfile, transactions, bills);
   }, [activeProfile, transactions, bills]);
+
+  const effectivePreferences = useMemo(
+    () => notificationPrefs || getDefaultNotificationPreferences(user?.id || 'guest'),
+    [notificationPrefs, user?.id]
+  );
+
+  const unreadNotificationCount = useMemo(
+    () => notifications.filter((n) => !n.is_read).length,
+    [notifications]
+  );
+
+  const evaluateAndSyncAlerts = useCallback(async () => {
+    if (!user || !dataInitialized || isEvaluatingAlertsRef.current) return;
+    isEvaluatingAlertsRef.current = true;
+    try {
+      const evaluation = evaluateFinancialAlerts({
+        profile: activeProfile,
+        transactions,
+        budgets,
+        bills,
+        runway,
+        preferences: effectivePreferences,
+        existingNotifications: notifications,
+        currencySymbol,
+      });
+
+      const stateChanged =
+        JSON.stringify(evaluation.nextAlertState) !==
+        JSON.stringify(effectivePreferences.alert_state || {});
+
+      if (
+        evaluation.toInsert.length > 0 ||
+        evaluation.toUpdate.length > 0 ||
+        stateChanged
+      ) {
+        if (evaluation.toInsert.length > 0 || evaluation.toUpdate.length > 0) {
+          await db.syncEvaluatedAlerts(
+            user.id,
+            evaluation.toInsert,
+            evaluation.toUpdate
+          );
+        }
+
+        if (stateChanged) {
+          const prefRes = await db.updateNotificationPreferences(user.id, {
+            alert_state: evaluation.nextAlertState,
+          });
+          if (prefRes.data) {
+            setNotificationPrefs(prefRes.data);
+          }
+        }
+
+        if (evaluation.toInsert.length > 0 || evaluation.toUpdate.length > 0) {
+          const refreshed = await db.getNotifications(user.id);
+          if (refreshed.data) {
+            setNotifications(refreshed.data);
+          }
+        }
+
+        // Dispatch optional server Web Push for highest-priority newly created alert
+        if (
+          evaluation.toInsert.length > 0 &&
+          effectivePreferences.browser_push_enabled &&
+          session?.access_token
+        ) {
+          const priorityRank = { critical: 3, warning: 2, info: 1 };
+          const topAlert = [...evaluation.toInsert].sort(
+            (a, b) => priorityRank[b.severity] - priorityRank[a.severity]
+          )[0];
+          void dispatchServerWebPush(session.access_token, {
+            title: topAlert.title,
+            body: topAlert.message,
+            tag: topAlert.alert_key,
+            url: '/?view=notifications',
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Failed to evaluate financial alerts:', err);
+    } finally {
+      isEvaluatingAlertsRef.current = false;
+    }
+  }, [
+    user,
+    dataInitialized,
+    activeProfile,
+    transactions,
+    budgets,
+    bills,
+    runway,
+    effectivePreferences,
+    notifications,
+    currencySymbol,
+    session?.access_token,
+  ]);
+
+  // Re-evaluate alerts automatically whenever financial state or preferences update
+  useEffect(() => {
+    if (!user || !dataInitialized) return;
+    void evaluateAndSyncAlerts();
+  }, [
+    user,
+    dataInitialized,
+    transactions,
+    budgets,
+    bills,
+    activeProfile.starting_balance,
+    activeProfile.preferred_monthly_budget,
+    activeProfile.expected_next_income_date,
+    activeProfile.expected_next_income_amount,
+    effectivePreferences.low_balance_enabled,
+    effectivePreferences.runway_warning_enabled,
+    effectivePreferences.unusual_spending_enabled,
+    effectivePreferences.budget_alert_enabled,
+    effectivePreferences.upcoming_payment_enabled,
+    effectivePreferences.negative_cash_flow_enabled,
+    effectivePreferences.min_balance_threshold,
+    effectivePreferences.runway_warning_days,
+    effectivePreferences.upcoming_payment_days,
+    effectivePreferences.frequency,
+    effectivePreferences.budget_alert_thresholds,
+  ]);
+
+  // Notification Actions
+  const handleMarkNotificationRead = async (id: string, isRead = true) => {
+    if (!user) return;
+    const res = await db.markNotificationRead(user.id, id, isRead);
+    if (res.data) {
+      const readAt = isRead ? new Date().toISOString() : null;
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, is_read: isRead, read_at: readAt } : n))
+      );
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    if (!user) return;
+    const res = await db.markAllNotificationsRead(user.id);
+    if (res.data) {
+      const readAt = new Date().toISOString();
+      setNotifications((prev) =>
+        prev.map((n) => (n.is_read ? n : { ...n, is_read: true, read_at: readAt }))
+      );
+    }
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    if (!user) return;
+    const res = await db.deleteNotification(user.id, id);
+    if (res.data) {
+      setNotifications((prev) => prev.filter((n) => n.id !== id));
+    }
+  };
+
+  const handleClearNotifications = async (mode: 'read' | 'all') => {
+    if (!user) return;
+    const res = await db.clearNotifications(user.id, mode);
+    if (res.data) {
+      setNotifications((prev) => (mode === 'all' ? [] : prev.filter((n) => !n.is_read)));
+    }
+  };
+
+  const handleSaveNotificationPreferences = async (
+    updates: Partial<NotificationPreferences>
+  ): Promise<boolean> => {
+    if (!user) return false;
+    const res = await db.updateNotificationPreferences(user.id, updates);
+    if (res.data) {
+      setNotificationPrefs(res.data);
+      return true;
+    }
+    return false;
+  };
+
+  const handleNavigateFromNotification = (view: string) => {
+    const validViews: WorkspaceView[] = [
+      'overview',
+      'runway',
+      'transactions',
+      'budgets',
+      'savings',
+      'bills',
+      'analytics',
+      'ai',
+      'notifications',
+      'settings',
+    ];
+    if (validViews.includes(view as WorkspaceView)) {
+      setCurrentView(view as WorkspaceView);
+    }
+  };
 
   // -------------------------------------------------------------
   // CRUD Action Handlers with Database Verification
@@ -460,6 +689,7 @@ function WorkspaceContent() {
     bills: 'Bills & Obligations',
     analytics: 'Analytics',
     ai: 'AI Insights',
+    notifications: 'Notifications',
     settings: 'Settings',
   };
 
@@ -477,6 +707,7 @@ function WorkspaceContent() {
           setMobileSidebarOpen(false);
           setIsLogoutModalOpen(true);
         }}
+        unreadNotificationCount={unreadNotificationCount}
         isOpenMobile={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
       />
@@ -501,6 +732,15 @@ function WorkspaceContent() {
           </div>
 
           <div className="flex items-center gap-2">
+            <NotificationBell
+              notifications={notifications}
+              unreadCount={unreadNotificationCount}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onDelete={handleDeleteNotification}
+              onClearRead={() => handleClearNotifications('read')}
+              onNavigateView={handleNavigateFromNotification}
+            />
             <button
               onClick={() => {
                 setEditingTx(null);
@@ -521,7 +761,7 @@ function WorkspaceContent() {
             <h1 className="text-sm font-semibold text-gray-900 m-0">{viewTitles[currentView]}</h1>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             {/* Quick Actions */}
             <button
               onClick={() => {
@@ -532,6 +772,16 @@ function WorkspaceContent() {
             >
               <span>+ Add Transaction</span>
             </button>
+
+            <NotificationBell
+              notifications={notifications}
+              unreadCount={unreadNotificationCount}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onDelete={handleDeleteNotification}
+              onClearRead={() => handleClearNotifications('read')}
+              onNavigateView={handleNavigateFromNotification}
+            />
 
             {/* Profile Avatar / Quick Link */}
             <div className="flex items-center gap-2.5 pl-3 border-l border-gray-200">
@@ -709,9 +959,26 @@ function WorkspaceContent() {
             />
           )}
 
+          {currentView === 'notifications' && (
+            <NotificationsView
+              notifications={notifications}
+              preferences={effectivePreferences}
+              loading={loadingData && !dataInitialized}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onDelete={handleDeleteNotification}
+              onClearRead={() => handleClearNotifications('read')}
+              onClearAll={() => handleClearNotifications('all')}
+              onReevaluate={evaluateAndSyncAlerts}
+              onNavigateView={handleNavigateFromNotification}
+            />
+          )}
+
           {currentView === 'settings' && (
             <SettingsView
               currencySymbol={currencySymbol}
+              notificationPreferences={effectivePreferences}
+              onSaveNotificationPreferences={handleSaveNotificationPreferences}
               onOpenLegal={(type) => setLegalModalType(type)}
             />
           )}

@@ -7,7 +7,11 @@ import {
   SavingsGoal,
   EmergencyFund,
   Bill,
+  NotificationItem,
+  NotificationPreferences,
+  PushSubscriptionRecord,
 } from '../types/database';
+import { AlertCandidate, getDefaultNotificationPreferences } from './alerts';
 
 export interface DbResult<T> {
   data: T | null;
@@ -1233,6 +1237,377 @@ export const db = {
   },
 
   // -------------------------------------------------------------
+  // NOTIFICATIONS & ALERT PREFERENCES
+  // -------------------------------------------------------------
+  async getNotificationPreferences(userId: string): Promise<DbResult<NotificationPreferences>> {
+    const defaults = getDefaultNotificationPreferences(userId);
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      const { data, error } = await client
+        .from('notification_preferences')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error && error.code !== 'PGRST116') {
+        if (isMissingTableError(error)) {
+          return { data: defaults, error: null, source: 'supabase' };
+        }
+        return { data: defaults, error: error.message, source: 'supabase' };
+      }
+
+      if (data) {
+        return {
+          data: {
+            ...defaults,
+            ...data,
+            min_balance_threshold: Number(data.min_balance_threshold ?? defaults.min_balance_threshold),
+            runway_warning_days: Number(data.runway_warning_days ?? defaults.runway_warning_days),
+            upcoming_payment_days: Number(data.upcoming_payment_days ?? defaults.upcoming_payment_days),
+            budget_alert_thresholds: Array.isArray(data.budget_alert_thresholds)
+              ? data.budget_alert_thresholds.map(Number)
+              : defaults.budget_alert_thresholds,
+            alert_state: data.alert_state || {},
+          },
+          error: null,
+          source: 'supabase',
+        };
+      }
+
+      const { data: inserted, error: insertErr } = await client
+        .from('notification_preferences')
+        .upsert(defaults, { onConflict: 'user_id', ignoreDuplicates: true })
+        .select('*')
+        .maybeSingle();
+
+      if (insertErr && !isMissingTableError(insertErr)) {
+        return { data: defaults, error: insertErr.message, source: 'supabase' };
+      }
+
+      return {
+        data: inserted ? { ...defaults, ...inserted } : defaults,
+        error: null,
+        source: 'supabase',
+      };
+    }
+
+    const stored = getSandboxItem<NotificationPreferences>(`notif_prefs_${userId}`, defaults);
+    return {
+      data: {
+        ...defaults,
+        ...stored,
+        alert_state: stored.alert_state || {},
+      },
+      error: null,
+      source: 'sandbox',
+    };
+  },
+
+  async updateNotificationPreferences(
+    userId: string,
+    updates: Partial<NotificationPreferences>
+  ): Promise<DbResult<NotificationPreferences>> {
+    const defaults = getDefaultNotificationPreferences(userId);
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      const payload = {
+        ...updates,
+        user_id: userId,
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error } = await client
+        .from('notification_preferences')
+        .upsert(payload, { onConflict: 'user_id' })
+        .select('*')
+        .single();
+
+      if (error) {
+        return {
+          data: null,
+          error: isMissingTableError(error) ? SCHEMA_MISSING_MSG : error.message,
+          source: 'supabase',
+        };
+      }
+      return {
+        data: {
+          ...defaults,
+          ...data,
+          min_balance_threshold: Number(data.min_balance_threshold ?? defaults.min_balance_threshold),
+          runway_warning_days: Number(data.runway_warning_days ?? defaults.runway_warning_days),
+          upcoming_payment_days: Number(data.upcoming_payment_days ?? defaults.upcoming_payment_days),
+          budget_alert_thresholds: Array.isArray(data.budget_alert_thresholds)
+            ? data.budget_alert_thresholds.map(Number)
+            : defaults.budget_alert_thresholds,
+          alert_state: data.alert_state || {},
+        },
+        error: null,
+        source: 'supabase',
+      };
+    }
+
+    const existing = getSandboxItem<NotificationPreferences>(`notif_prefs_${userId}`, defaults);
+    const updated: NotificationPreferences = {
+      ...defaults,
+      ...existing,
+      ...updates,
+      user_id: userId,
+      updated_at: new Date().toISOString(),
+    };
+    setSandboxItem(`notif_prefs_${userId}`, updated);
+    return { data: updated, error: null, source: 'sandbox' };
+  },
+
+  async getNotifications(userId: string): Promise<DbResult<NotificationItem[]>> {
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      const { data, error } = await client
+        .from('notifications')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { data: [], error: null, source: 'supabase' };
+        }
+        return { data: null, error: error.message, source: 'supabase' };
+      }
+      return { data: data || [], error: null, source: 'supabase' };
+    }
+
+    const items = getSandboxItem<NotificationItem[]>(`notifications_${userId}`, []);
+    items.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    return { data: items, error: null, source: 'sandbox' };
+  },
+
+  async syncEvaluatedAlerts(
+    userId: string,
+    toInsert: AlertCandidate[],
+    toUpdate: AlertCandidate[]
+  ): Promise<DbResult<NotificationItem[]>> {
+    const createdItems: NotificationItem[] = [];
+    const client = getSupabaseClient();
+
+    if (client && shouldUseSupabase(userId)) {
+      if (toInsert.length > 0) {
+        const rows = toInsert.map((c) => ({
+          user_id: userId,
+          alert_key: c.alert_key,
+          category: c.category,
+          severity: c.severity,
+          title: c.title,
+          message: c.message,
+          action_view: c.action_view,
+          metadata: c.metadata,
+          is_read: false,
+        }));
+        const { data, error } = await client
+          .from('notifications')
+          .upsert(rows, { onConflict: 'user_id,alert_key', ignoreDuplicates: true })
+          .select('*');
+
+        if (error && !isMissingTableError(error)) {
+          return { data: null, error: error.message, source: 'supabase' };
+        }
+        if (data) createdItems.push(...data);
+      }
+
+      for (const upd of toUpdate) {
+        await client
+          .from('notifications')
+          .update({
+            severity: upd.severity,
+            title: upd.title,
+            message: upd.message,
+            action_view: upd.action_view,
+            metadata: upd.metadata,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('user_id', userId)
+          .eq('alert_key', upd.alert_key)
+          .eq('is_read', false);
+      }
+
+      return { data: createdItems, error: null, source: 'supabase' };
+    }
+
+    // Sandbox
+    const current = getSandboxItem<NotificationItem[]>(`notifications_${userId}`, []);
+    const nowIso = new Date().toISOString();
+
+    for (const c of toInsert) {
+      if (!current.some((n) => n.alert_key === c.alert_key)) {
+        const item: NotificationItem = {
+          id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          user_id: userId,
+          alert_key: c.alert_key,
+          category: c.category,
+          severity: c.severity,
+          title: c.title,
+          message: c.message,
+          action_view: c.action_view,
+          metadata: c.metadata,
+          is_read: false,
+          read_at: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        current.unshift(item);
+        createdItems.push(item);
+      }
+    }
+
+    for (const upd of toUpdate) {
+      const idx = current.findIndex((n) => n.alert_key === upd.alert_key && !n.is_read);
+      if (idx !== -1) {
+        current[idx] = {
+          ...current[idx],
+          severity: upd.severity,
+          title: upd.title,
+          message: upd.message,
+          action_view: upd.action_view,
+          metadata: upd.metadata,
+          updated_at: nowIso,
+        };
+      }
+    }
+
+    setSandboxItem(`notifications_${userId}`, current.slice(0, 100));
+    return { data: createdItems, error: null, source: 'sandbox' };
+  },
+
+  async markNotificationRead(userId: string, id: string, isRead = true): Promise<DbResult<boolean>> {
+    const readAt = isRead ? new Date().toISOString() : null;
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      const { error } = await client
+        .from('notifications')
+        .update({ is_read: isRead, read_at: readAt })
+        .eq('id', id)
+        .eq('user_id', userId);
+
+      if (error && !isMissingTableError(error)) {
+        return { data: false, error: error.message, source: 'supabase' };
+      }
+      return { data: true, error: null, source: 'supabase' };
+    }
+
+    const current = getSandboxItem<NotificationItem[]>(`notifications_${userId}`, []);
+    const updated = current.map((n) => (n.id === id ? { ...n, is_read: isRead, read_at: readAt } : n));
+    setSandboxItem(`notifications_${userId}`, updated);
+    return { data: true, error: null, source: 'sandbox' };
+  },
+
+  async markAllNotificationsRead(userId: string): Promise<DbResult<boolean>> {
+    const readAt = new Date().toISOString();
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      const { error } = await client
+        .from('notifications')
+        .update({ is_read: true, read_at: readAt })
+        .eq('user_id', userId)
+        .eq('is_read', false);
+
+      if (error && !isMissingTableError(error)) {
+        return { data: false, error: error.message, source: 'supabase' };
+      }
+      return { data: true, error: null, source: 'supabase' };
+    }
+
+    const current = getSandboxItem<NotificationItem[]>(`notifications_${userId}`, []);
+    const updated = current.map((n) => (n.is_read ? n : { ...n, is_read: true, read_at: readAt }));
+    setSandboxItem(`notifications_${userId}`, updated);
+    return { data: true, error: null, source: 'sandbox' };
+  },
+
+  async deleteNotification(userId: string, id: string): Promise<DbResult<boolean>> {
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      const { error } = await client
+        .from('notifications')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', userId);
+
+      if (error && !isMissingTableError(error)) {
+        return { data: false, error: error.message, source: 'supabase' };
+      }
+      return { data: true, error: null, source: 'supabase' };
+    }
+
+    const current = getSandboxItem<NotificationItem[]>(`notifications_${userId}`, []);
+    setSandboxItem(
+      `notifications_${userId}`,
+      current.filter((n) => n.id !== id)
+    );
+    return { data: true, error: null, source: 'sandbox' };
+  },
+
+  async clearNotifications(userId: string, mode: 'read' | 'all'): Promise<DbResult<boolean>> {
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      let query = client.from('notifications').delete().eq('user_id', userId);
+      if (mode === 'read') {
+        query = query.eq('is_read', true);
+      }
+      const { error } = await query;
+      if (error && !isMissingTableError(error)) {
+        return { data: false, error: error.message, source: 'supabase' };
+      }
+      return { data: true, error: null, source: 'supabase' };
+    }
+
+    const current = getSandboxItem<NotificationItem[]>(`notifications_${userId}`, []);
+    const remaining = mode === 'all' ? [] : current.filter((n) => !n.is_read);
+    setSandboxItem(`notifications_${userId}`, remaining);
+    return { data: true, error: null, source: 'sandbox' };
+  },
+
+  async savePushSubscription(
+    userId: string,
+    sub: Omit<PushSubscriptionRecord, 'id' | 'user_id' | 'created_at' | 'updated_at'>
+  ): Promise<DbResult<boolean>> {
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      const { error } = await client
+        .from('push_subscriptions')
+        .upsert(
+          {
+            user_id: userId,
+            endpoint: sub.endpoint,
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+            user_agent: sub.user_agent || null,
+          },
+          { onConflict: 'user_id,endpoint' }
+        );
+
+      if (error && !isMissingTableError(error)) {
+        return { data: false, error: error.message, source: 'supabase' };
+      }
+      return { data: true, error: null, source: 'supabase' };
+    }
+    return { data: true, error: null, source: 'sandbox' };
+  },
+
+  async deletePushSubscription(userId: string, endpoint?: string): Promise<DbResult<boolean>> {
+    const client = getSupabaseClient();
+    if (client && shouldUseSupabase(userId)) {
+      let query = client.from('push_subscriptions').delete().eq('user_id', userId);
+      if (endpoint) {
+        query = query.eq('endpoint', endpoint);
+      }
+      const { error } = await query;
+      if (error && !isMissingTableError(error)) {
+        return { data: false, error: error.message, source: 'supabase' };
+      }
+      return { data: true, error: null, source: 'supabase' };
+    }
+    return { data: true, error: null, source: 'sandbox' };
+  },
+
+  // -------------------------------------------------------------
   // BULK EXPORT / CLEAR
   // -------------------------------------------------------------
   async exportUserData(userId: string) {
@@ -1263,6 +1638,9 @@ export const db = {
     const client = getSupabaseClient();
     if (client && shouldUseSupabase(userId)) {
       await Promise.all([
+        client.from('notifications').delete().eq('user_id', userId),
+        client.from('notification_preferences').delete().eq('user_id', userId),
+        client.from('push_subscriptions').delete().eq('user_id', userId),
         client.from('transactions').delete().eq('user_id', userId),
         client.from('budgets').delete().eq('user_id', userId),
         client.from('savings_goals').delete().eq('user_id', userId),
@@ -1281,6 +1659,8 @@ export const db = {
         `savings_${userId}`,
         `emergency_${userId}`,
         `bills_${userId}`,
+        `notifications_${userId}`,
+        `notif_prefs_${userId}`,
       ];
       keysToRemove.forEach(k => localStorage.removeItem(SANDBOX_KEY_PREFIX + k));
     }
