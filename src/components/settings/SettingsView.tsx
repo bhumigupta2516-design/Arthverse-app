@@ -4,7 +4,6 @@ import { Profile, CurrencyCode, SUPPORTED_CURRENCIES, IncomePattern } from '../.
 import { db } from '../../lib/database';
 import {
   User,
-  Database,
   Lock,
   Download,
   Trash2,
@@ -17,13 +16,11 @@ import {
 
 interface SettingsViewProps {
   currencySymbol: string;
-  onOpenSupabaseConfig: () => void;
   onOpenLegal: (type: 'privacy' | 'terms') => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currencySymbol,
-  onOpenSupabaseConfig,
   onOpenLegal,
 }) => {
   const { user, profile, updateProfile, resetPassword, signOut, isConfigured } = useAuth();
@@ -141,7 +138,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           Account & Financial Settings
         </h1>
         <p className="text-xs text-gray-500 mt-1">
-          Configure financial preferences, starting liquidity baseline, Supabase connectivity, and data exports.
+          Configure financial preferences, starting liquidity baseline, security, and data exports.
         </p>
       </div>
 
@@ -297,17 +294,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <p className="text-xs text-gray-600 leading-relaxed">
           {isConfigured
-            ? 'Your ARTHVERSE data is backed by your Supabase PostgreSQL database with Row Level Security enforcing user privacy.'
-            : 'You are currently using browser sandbox storage. You can link your free Supabase database anytime to synchronize your financial data across devices.'}
+            ? 'Your ARTHVERSE data is backed by Supabase PostgreSQL with Row Level Security enforcing user privacy.'
+            : 'You are currently using local browser sandbox storage for this session.'}
         </p>
-
-        <button
-          onClick={onOpenSupabaseConfig}
-          className="px-3.5 py-2 bg-gray-50 hover:bg-gray-100 text-gray-800 border border-gray-200 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer"
-        >
-          <Database className="w-4 h-4 text-[#164E37]" />
-          <span>Configure Supabase Credentials & View SQL Schema</span>
-        </button>
       </div>
 
       {/* Password & Authentication */}

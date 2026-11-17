@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { LogoutConfirmModal } from '../auth/LogoutConfirmModal';
-import { LogOut, Database, ArrowRight, ShieldCheck } from 'lucide-react';
+import { LogOut, ArrowRight } from 'lucide-react';
 
 interface NavbarProps {
   onOpenAuth: (mode?: 'signin' | 'signup') => void;
   onOpenRunwayDemo?: () => void;
-  onOpenSupabaseConfig?: () => void;
   onNavigateLandingSection?: (sectionId: string) => void;
   onRequestSignOut?: () => void;
   currentView?: string;
@@ -15,11 +14,10 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenAuth,
-  onOpenSupabaseConfig,
   onNavigateLandingSection,
   onRequestSignOut,
 }) => {
-  const { user, profile, isConfigured, isSandboxAuth, signOut } = useAuth();
+  const { user, profile, isSandboxAuth, signOut } = useAuth();
   const [showLocalLogoutModal, setShowLocalLogoutModal] = useState(false);
 
   return (
@@ -79,23 +77,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: Primary Action & Database Status */}
+        {/* Zone 3: Primary Action */}
         <div className="flex items-center gap-3 shrink-0">
-          {onOpenSupabaseConfig && (
-            <button
-              onClick={onOpenSupabaseConfig}
-              className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all whitespace-nowrap shrink-0 ${
-                isConfigured
-                  ? 'bg-emerald-50 border-emerald-200 text-[#164E37] hover:bg-emerald-100/60'
-                  : 'bg-gray-50 border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-100'
-              }`}
-              title={isConfigured ? 'Connected to Supabase PostgreSQL' : 'Click to connect your Supabase database'}
-            >
-              <Database className="w-3.5 h-3.5 text-[#164E37]" />
-              <span>{isConfigured ? 'Supabase Live' : 'Sandbox DB'}</span>
-            </button>
-          )}
-
           {user ? (
             <div className="flex items-center gap-3">
               <div className="hidden lg:flex flex-col text-right">

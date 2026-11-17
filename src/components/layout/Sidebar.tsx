@@ -32,7 +32,6 @@ interface SidebarProps {
   currentView: WorkspaceView;
   onSelectView: (view: WorkspaceView) => void;
   onQuickAddTransaction: () => void;
-  onOpenSupabaseConfig: () => void;
   onRequestSignOut?: () => void;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
@@ -42,7 +41,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentView,
   onSelectView,
   onQuickAddTransaction,
-  onOpenSupabaseConfig,
   onRequestSignOut,
   isOpenMobile,
   onCloseMobile,
@@ -147,19 +145,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
-        {/* Database Connection Pill */}
+        {/* Data Storage Status */}
         <div className="p-3 mx-3 mb-3 bg-gray-50 border border-gray-200/80 rounded-lg shrink-0 space-y-1">
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-gray-500 font-medium text-[10px]">Data Storage</span>
-            <button
-              onClick={() => {
-                onOpenSupabaseConfig();
-                onCloseMobile();
-              }}
-              className="text-[11px] text-[#164E37] hover:underline font-semibold"
-            >
-              Configure
-            </button>
           </div>
           <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
             <Database className="w-3.5 h-3.5 text-[#164E37]" />

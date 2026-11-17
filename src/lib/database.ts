@@ -23,7 +23,7 @@ export interface ProfileSeedMetadata {
 
 const SANDBOX_KEY_PREFIX = 'arthverse_sandbox_';
 const SCHEMA_MISSING_MSG =
-  'Supabase database tables are not created yet. Run the migration in supabase/migrations/20261113000000_init_arthverse_schema.sql or click "Setup SQL Schema".';
+  'Database service is temporarily unavailable. Please try again later or contact support.';
 
 export function isSandboxUserId(userId?: string | null): boolean {
   return Boolean(userId && userId.startsWith('sandbox_usr_'));

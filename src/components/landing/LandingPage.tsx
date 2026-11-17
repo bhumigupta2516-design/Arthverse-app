@@ -4,7 +4,6 @@ import {
   TrendingUp,
   Lock,
   ArrowRight,
-  Database,
   Calendar,
   Compass,
   CheckCircle2,
@@ -22,13 +21,11 @@ import {
 interface LandingPageProps {
   onOpenAuth: (mode?: 'signin' | 'signup') => void;
   onOpenLegal: (type: 'privacy' | 'terms') => void;
-  onOpenSupabaseConfig?: () => void;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   onOpenAuth,
   onOpenLegal,
-  onOpenSupabaseConfig,
 }) => {
   // Interactive Runway Simulator in Landing Page
   const [simBalance, setSimBalance] = useState<number>(24500);
@@ -120,7 +117,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <Check className="w-4 h-4 text-[#10B981]" /> Row-Level Database Security
             </span>
             <span className="flex items-center gap-1.5">
-              <Check className="w-4 h-4 text-[#10B981]" /> Free & open SQL schema
+              <Check className="w-4 h-4 text-[#10B981]" /> Private &amp; isolated financial ledger
             </span>
           </div>
         </div>
@@ -433,21 +430,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <span className="text-xs font-bold uppercase tracking-wider text-[#164E37]">Privacy & Architecture</span>
           <h2 className="text-2xl sm:text-3xl font-bold text-[#111827]">Your financial data stays entirely yours.</h2>
           <p className="text-xs sm:text-sm text-gray-600 max-w-xl mx-auto leading-relaxed">
-            Every record in ARTHVERSE is protected by PostgreSQL Row-Level Security (RLS). You can inspect the database schema, deploy your own Supabase instance, or export your full ledger as CSV and JSON at any time.
+            Every record in ARTHVERSE is protected by PostgreSQL Row-Level Security (RLS), keeping your financial data private and allowing you to export your full ledger as JSON at any time.
           </p>
         </div>
-
-        {onOpenSupabaseConfig && (
-          <div className="pt-2">
-            <button
-              onClick={onOpenSupabaseConfig}
-              className="px-4 py-2 bg-white hover:bg-gray-50 text-gray-700 border border-gray-200/90 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-2 shadow-xs"
-            >
-              <Database className="w-3.5 h-3.5 text-[#164E37]" />
-              <span>Inspect Database Schema & RLS Setup</span>
-            </button>
-          </div>
-        )}
       </section>
 
       {/* Final Call to Action */}
@@ -500,14 +485,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               Terms of Service
             </button>
-            {onOpenSupabaseConfig && (
-              <button
-                onClick={onOpenSupabaseConfig}
-                className="hover:text-[#111827] transition-colors"
-              >
-                Database Schema
-              </button>
-            )}
           </div>
 
           <div className="text-gray-400">

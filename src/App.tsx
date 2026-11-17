@@ -20,7 +20,6 @@ import { AuthModal } from './components/auth/AuthModal';
 import { ResetPasswordView } from './components/auth/ResetPasswordView';
 import { LogoutConfirmModal } from './components/auth/LogoutConfirmModal';
 import { OnboardingModal } from './components/onboarding/OnboardingModal';
-import { SupabaseConfigModal } from './components/settings/SupabaseConfigModal';
 import { LegalModal } from './components/modals/LegalModals';
 
 import { DashboardOverview } from './components/dashboard/DashboardOverview';
@@ -34,7 +33,7 @@ import { AnalyticsView } from './components/analytics/AnalyticsView';
 import { AiInsightsView } from './components/ai/AiInsightsView';
 import { SettingsView } from './components/settings/SettingsView';
 
-import { Menu, AlertCircle, RefreshCw, Database, CheckCircle2, X } from 'lucide-react';
+import { Menu, AlertCircle, RefreshCw, CheckCircle2, X } from 'lucide-react';
 
 function WorkspaceContent() {
   const {
@@ -59,8 +58,6 @@ function WorkspaceContent() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signup');
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
-  const [isSupabaseConfigOpen, setIsSupabaseConfigOpen] = useState(false);
-  const [supabaseModalTab, setSupabaseModalTab] = useState<'credentials' | 'sql'>('credentials');
   const [legalModalType, setLegalModalType] = useState<'privacy' | 'terms' | null>(null);
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
@@ -424,10 +421,6 @@ function WorkspaceContent() {
             setAuthModalMode(mode || 'signup');
             setIsAuthModalOpen(true);
           }}
-          onOpenSupabaseConfig={() => {
-            setSupabaseModalTab('credentials');
-            setIsSupabaseConfigOpen(true);
-          }}
           onNavigateLandingSection={(secId) => {
             const el = document.getElementById(secId);
             el?.scrollIntoView({ behavior: 'smooth' });
@@ -439,26 +432,12 @@ function WorkspaceContent() {
             setIsAuthModalOpen(true);
           }}
           onOpenLegal={(type) => setLegalModalType(type)}
-          onOpenSupabaseConfig={() => {
-            setSupabaseModalTab('credentials');
-            setIsSupabaseConfigOpen(true);
-          }}
         />
         <AuthModal
           isOpen={isAuthModalOpen}
           onClose={() => setIsAuthModalOpen(false)}
           defaultMode={authModalMode}
-          onOpenSupabaseConfig={() => {
-            setIsAuthModalOpen(false);
-            setSupabaseModalTab('credentials');
-            setIsSupabaseConfigOpen(true);
-          }}
           onOpenLegal={(type) => setLegalModalType(type)}
-        />
-        <SupabaseConfigModal
-          isOpen={isSupabaseConfigOpen}
-          onClose={() => setIsSupabaseConfigOpen(false)}
-          onConfigChanged={() => refreshProfile()}
         />
         <LegalModal
           isOpen={Boolean(legalModalType)}
@@ -493,10 +472,6 @@ function WorkspaceContent() {
         onQuickAddTransaction={() => {
           setEditingTx(null);
           setIsTxModalOpen(true);
-        }}
-        onOpenSupabaseConfig={() => {
-          setSupabaseModalTab('credentials');
-          setIsSupabaseConfigOpen(true);
         }}
         onRequestSignOut={() => {
           setMobileSidebarOpen(false);
@@ -615,17 +590,6 @@ function WorkspaceContent() {
               <span>{profileError || dbError}</span>
             </div>
             <div className="flex items-center gap-3 shrink-0">
-              {(profileError || dbError || '').toLowerCase().includes('sql schema') && (
-                <button
-                  onClick={() => {
-                    setSupabaseModalTab('sql');
-                    setIsSupabaseConfigOpen(true);
-                  }}
-                  className="px-2.5 py-1 bg-[#164E37] text-white text-xs font-semibold rounded-md hover:bg-[#113E2C] cursor-pointer"
-                >
-                  Setup SQL Schema
-                </button>
-              )}
               <button
                 onClick={() => {
                   refreshProfile();
@@ -748,10 +712,6 @@ function WorkspaceContent() {
           {currentView === 'settings' && (
             <SettingsView
               currencySymbol={currencySymbol}
-              onOpenSupabaseConfig={() => {
-                setSupabaseModalTab('credentials');
-                setIsSupabaseConfigOpen(true);
-              }}
               onOpenLegal={(type) => setLegalModalType(type)}
             />
           )}
@@ -770,17 +730,6 @@ function WorkspaceContent() {
         onCreateCategory={handleCreateCategory}
         initialTransaction={editingTx}
         currencySymbol={currencySymbol}
-      />
-
-      {/* Supabase Configuration Modal */}
-      <SupabaseConfigModal
-        isOpen={isSupabaseConfigOpen}
-        onClose={() => setIsSupabaseConfigOpen(false)}
-        defaultTab={supabaseModalTab}
-        onConfigChanged={() => {
-          refreshProfile();
-          loadUserData();
-        }}
       />
 
       {/* Legal Modals */}

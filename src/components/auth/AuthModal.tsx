@@ -1,12 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { X, Eye, EyeOff, Lock, Mail, User, AlertCircle, ArrowRight, Database, CheckCircle2, RefreshCw } from 'lucide-react';
+import { X, Eye, EyeOff, Lock, Mail, User, AlertCircle, ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultMode?: 'signin' | 'signup';
-  onOpenSupabaseConfig?: () => void;
   onOpenLegal?: (type: 'privacy' | 'terms') => void;
 }
 
@@ -17,7 +16,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   onClose,
   defaultMode = 'signup',
-  onOpenSupabaseConfig,
   onOpenLegal,
 }) => {
   const {
@@ -243,18 +241,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               )}
             </div>
           </div>
-          {!isConfigured && onOpenSupabaseConfig && (
-            <button
-              onClick={() => {
-                onClose();
-                onOpenSupabaseConfig();
-              }}
-              className="text-[11px] text-[#164E37] hover:underline flex items-center gap-1 mt-1 font-semibold"
-            >
-              <Database className="w-3 h-3" />
-              <span>Connect your Supabase project</span>
-            </button>
-          )}
         </div>
 
         {/* Heading */}
